@@ -220,7 +220,9 @@ def read_source_inputs(
                 END AS event_type,
                 CASE
                     WHEN LOWER(interactiontypes.{interaction["class"]}) = LOWER(?)
-                    THEN CAST(staffevents.{staff["patient_id"]} AS VARCHAR)
+                    THEN CASE WHEN TRIM(CAST(staffevents.{staff["patient_id"]} AS VARCHAR)) <> ''
+                        THEN CAST(staffevents.{staff["patient_id"]} AS VARCHAR)
+                    END
                 END AS patient_id,
                 CAST(NULL AS BIGINT) AS door_id,
                 CAST(NULL AS BIGINT) AS content_type
@@ -247,27 +249,31 @@ def read_source_inputs(
                 CAST(staffevents.{staff["id"]} AS VARCHAR) AS hcw_id,
                 staffevents.{staff["shift_id"]} AS shiftid,
                 COUNT(*) AS source_record_count,
-                MAX(CASE
-                    WHEN interactiontypes.{interaction["name"]} = ?
-                    THEN staffevents.{staff["timestamp"]}
-                END) AS shift_start,
-                MAX(CASE
-                    WHEN interactiontypes.{interaction["name"]} = ?
-                    THEN staffevents.{staff["timestamp"]}
-                END) AS shift_end
+                COUNT(DISTINCT staffevents.{staff["timestamp"]}) FILTER (
+                    WHERE interactiontypes.{interaction["name"]} = $start_label
+                ) AS distinct_starts,
+                COUNT(DISTINCT staffevents.{staff["timestamp"]}) FILTER (
+                    WHERE interactiontypes.{interaction["name"]} = $end_label
+                ) AS distinct_ends,
+                MIN(staffevents.{staff["timestamp"]}) FILTER (
+                    WHERE interactiontypes.{interaction["name"]} = $start_label
+                ) AS shift_start,
+                MIN(staffevents.{staff["timestamp"]}) FILTER (
+                    WHERE interactiontypes.{interaction["name"]} = $end_label
+                ) AS shift_end
             FROM {staffevents} AS staffevents
             INNER JOIN {interactiontypes} AS interactiontypes
                 ON staffevents.{staff["interaction_type_id"]}
                     = interactiontypes.{interaction["id"]}
-            WHERE LOWER(interactiontypes.{interaction["class"]}) = LOWER(?)
+            WHERE LOWER(interactiontypes.{interaction["class"]}) = LOWER($roster_class)
                 AND staffevents.{staff["shift_id"]} IS NOT NULL
             GROUP BY staffevents.{staff["id"]}, staffevents.{staff["shift_id"]}
             """,  # noqa: S608
-            [
-                config.roster_start_interaction_type,
-                config.roster_end_interaction_type,
-                config.roster_class,
-            ],
+            {
+                "start_label": config.roster_start_interaction_type,
+                "end_label": config.roster_end_interaction_type,
+                "roster_class": config.roster_class,
+            },
         ).fetch_df()
         bed_references = connection.execute(
             f"SELECT {department_location_id} AS locationID, "  # noqa: S608
@@ -294,7 +300,7 @@ def read_source_inputs(
     events["patient_id"] = (
         events["patient_id"].map(patient_ids, na_action="ignore").astype("Int64")
     )
-    _validate_roster_pairs(roster)
+    roster = _filter_roster_pairs(roster)
     return events, bed_references, room_code_mappings, door_references, roster
 
 
@@ -306,20 +312,29 @@ def _id_mapping(source_ids: pd.Series) -> dict[str, int]:
     }
 
 
-def _validate_roster_pairs(roster: pd.DataFrame) -> None:
-    """Reject roster groups that do not contain one recognised start and end record."""
-    invalid = roster.loc[
-        roster["hcw_id"].isna()
-        | roster["shiftid"].isna()
-        | roster["source_record_count"].ne(2)
-        | roster["shift_start"].isna()
-        | roster["shift_end"].isna(),
-        ["hcw_id", "shiftid", "source_record_count", "shift_start", "shift_end"],
-    ]
-    if invalid.empty:
-        return
-    msg = f"Invalid roster start/end pairs:\n{invalid.to_string(index=False)}"
-    raise ValueError(msg)
+def _filter_roster_pairs(roster: pd.DataFrame) -> pd.DataFrame:
+    """Keep unambiguous, increasing shift intervals and log exclusions by reason."""
+    starts = pd.to_datetime(roster["shift_start"], errors="coerce", utc=True)
+    ends = pd.to_datetime(roster["shift_end"], errors="coerce", utc=True)
+    reasons = pd.Series("", index=roster.index, dtype="string")
+    checks = (
+        ("missing identifier", roster["hcw_id"].isna() | roster["shiftid"].isna()),
+        (
+            "conflicting boundaries",
+            roster["distinct_starts"].gt(1) | roster["distinct_ends"].gt(1),
+        ),
+        ("missing or invalid boundary", starts.isna() | ends.isna()),
+        ("end at or before start", ends.le(starts)),
+    )
+    for reason, mask in checks:
+        reasons.loc[mask & reasons.eq("")] = reason
+    accepted = reasons.eq("")
+    for reason, count in reasons.loc[~accepted].value_counts().items():
+        logger.warning("Skipped %d roster worker-shift pairs: %s", count, reason)
+    extra_rows = (accepted & roster["source_record_count"].gt(2)).sum()
+    if extra_rows:
+        logger.info("Accepted %d unambiguous roster pairs with extra rows", extra_rows)
+    return roster.loc[accepted].copy()
 
 
 def main() -> None:

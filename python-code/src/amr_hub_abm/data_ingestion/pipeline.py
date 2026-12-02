@@ -312,13 +312,16 @@ def _normalise_source_events(events: pd.DataFrame) -> pd.DataFrame:
         raise KeyError(msg)
 
     hcw_ids = pd.to_numeric(events["hcw_id"], errors="coerce")
-    invalid_hcw_ids = hcw_ids.isna() | hcw_ids.mod(1).ne(0) | hcw_ids.le(0)
+    has_hcw_id = events["hcw_id"].notna()
+    invalid_hcw_ids = has_hcw_id & (
+        hcw_ids.isna() | hcw_ids.mod(1).ne(0) | hcw_ids.le(0)
+    )
     if invalid_hcw_ids.any():
         msg = "Event hcw_id values must be positive integers."
         raise InvalidDefinitionError(msg)
 
     timestamps = _normalise_utc_timestamps(events["timestamp"])
-    if timestamps.isna().any():
+    if (has_hcw_id & timestamps.isna()).any():
         msg = "Event timestamps must be valid."
         raise InvalidDefinitionError(msg)
 

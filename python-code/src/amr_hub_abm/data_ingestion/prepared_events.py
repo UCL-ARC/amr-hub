@@ -36,6 +36,8 @@ class EventPreparationStatus(StrEnum):
 
     UNSUPPORTED_INTERACTION_TYPE = "unsupported_interaction_type"
     WORKSTATION_DEFERRED = "workstation_deferred"
+    MISSING_PATIENT_ID = "missing_patient_id"
+    MISSING_STAFF_ID = "missing_staff_id"
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,7 @@ class LocationEventPreparationReport:
     audit: pd.DataFrame
 
 
-def prepare_location_events(  # noqa: PLR0913
+def prepare_location_events(  # noqa: PLR0913, PLR0915
     events: pd.DataFrame,
     bed_references: pd.DataFrame,
     room_code_mappings: pd.DataFrame,
@@ -141,18 +143,34 @@ def prepare_location_events(  # noqa: PLR0913
     source_events["_source_order"] = range(1, len(source_events) + 1)
     source_events["event_sequence"] = source_events["_source_order"]
 
-    patient_events = source_events.loc[source_events["event_type"] == "attend_patient"]
-    door_events = source_events.loc[source_events["event_type"] == "door_access"]
-    workstation_events = source_events.loc[
-        source_events["event_type"] == "workstation"
+    missing_staff = source_events["hcw_id"].isna()
+    staffed_events = source_events.loc[~missing_staff]
+    attendance = staffed_events["event_type"] == "attend_patient"
+    missing_patient = attendance & staffed_events["patient_id"].isna()
+    patient_events = staffed_events.loc[attendance & ~missing_patient]
+    door_events = staffed_events.loc[staffed_events["event_type"] == "door_access"]
+    workstation_events = staffed_events.loc[
+        staffed_events["event_type"] == "workstation"
     ].copy()
-    unsupported_events = source_events.loc[
-        ~source_events["event_type"].isin(
+    unsupported_events = staffed_events.loc[
+        ~staffed_events["event_type"].isin(
             {"attend_patient", "door_access", "workstation"}
         )
     ].copy()
 
     resolved_reports = []
+    if missing_staff.any():
+        missing_staff_events = source_events.loc[missing_staff].copy()
+        missing_staff_events["resolution_status"] = (
+            EventPreparationStatus.MISSING_STAFF_ID
+        )
+        resolved_reports.append(missing_staff_events)
+    if missing_patient.any():
+        missing_patient_events = staffed_events.loc[missing_patient].copy()
+        missing_patient_events["resolution_status"] = (
+            EventPreparationStatus.MISSING_PATIENT_ID
+        )
+        resolved_reports.append(missing_patient_events)
     if not patient_events.empty:
         patient_report = resolve_patient_location_events(
             patient_events,

@@ -28,9 +28,11 @@ tables:
 
 columns:
   staffevents:
-    # Patient identifier (text or numeric), required for patient attendance.
+    # Patient identifier (text or numeric). Flowsheet rows without it are audited
+    # as missing_patient_id and excluded from simulator input.
     patient_id: ""
     # Healthcare-worker identifier (text or numeric), shared by roster and activity.
+    # Activity rows with missing or blank IDs are audited as missing_staff_id.
     staff_id: ""
     # Event timestamp, in a DuckDB-supported timestamp format.
     timestamp: ""
@@ -69,7 +71,9 @@ interaction_classes:
 
 roster:
   # Exact interactiontypes.interaction_name values marking a shift boundary.
-  # Each worker/shift pair must contain one start and one end record.
+  # Each worker/shift pair needs one distinct start and one distinct end in
+  # order. Duplicate timestamps and other roster rows are allowed; unusable
+  # pairs are skipped and counted in the log.
   start_interaction_type: ""
   end_interaction_type: ""
 
