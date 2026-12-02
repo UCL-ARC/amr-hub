@@ -235,9 +235,15 @@ class GPUSpatialQuery:
             f"Generated GPU Mesh: {len(wall_vertices)} vertices, {len(wall_indices) // 3} faces"  # noqa: E501, G004
         )
 
-        self.mesh: wp.Mesh = wp.Mesh(
-            points=wp.array(wall_vertices, dtype=wp.vec3),
-            indices=wp.array(wall_indices, dtype=wp.int32),
+        # Warp cannot safely construct an empty CUDA mesh. The diagnostic mesh
+        # is optional when there are no walls and is not used for movement.
+        self.mesh: wp.Mesh | None = (
+            wp.Mesh(
+                points=wp.array(wall_vertices, dtype=wp.vec3),
+                indices=wp.array(wall_indices, dtype=wp.int32),
+            )
+            if len(wall_indices)
+            else None
         )
         self.grid: wp.HashGrid = wp.HashGrid(dim_x=128, dim_y=128, dim_z=128)
         self.search_radius: float = 2.0

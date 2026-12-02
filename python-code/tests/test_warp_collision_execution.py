@@ -363,6 +363,8 @@ def test_missing_context_stays_put(device: str, missing: str) -> None:
     initial = scene.agent.location
     with wp.ScopedDevice(device):
         engine = GPUSpatialQuery(scene.engine.space)
+        if missing == "space":
+            assert engine.mesh is None
         engine.head_to_point(scene.agent, (1.5, 1.0))
         engine.step_physics([scene.agent])
     assert scene.agent.location == initial
