@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from amr_hub_abm.exceptions import InvalidDefinitionError
 from amr_hub_abm.spatial.location import Location
 
 if TYPE_CHECKING:
@@ -124,16 +125,17 @@ def resolve_room_location(
         spatial geometry returns no coordinate.
 
     """
-    room = next(
-        (
-            candidate
-            for candidate in rooms
-            if candidate.building == building
-            and candidate.floor == floor
-            and candidate.name == room_code
-        ),
-        None,
-    )
+    matches = [
+        candidate
+        for candidate in rooms
+        if candidate.building.casefold() == building.casefold()
+        and candidate.floor == floor
+        and candidate.name.casefold() == room_code.casefold()
+    ]
+    if len(matches) > 1:
+        msg = f"Ambiguous canonical model room: {building}:{floor}:{room_code}"
+        raise InvalidDefinitionError(msg)
+    room = matches[0] if matches else None
     if room is None:
         return RoomLocationResolution(
             status=RoomResolutionStatus.ROOM_NOT_IN_MODEL,

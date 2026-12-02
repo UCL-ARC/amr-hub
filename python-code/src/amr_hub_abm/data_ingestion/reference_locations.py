@@ -329,6 +329,7 @@ def _set_room_resolution(
     if room is not None:
         result.loc[index, "model_building"] = room.building
         result.loc[index, "model_floor"] = room.floor
+        room_code = room.name
     result.loc[index, "model_room_code"] = room_code
     result.loc[index, "resolution_status"] = resolution.status.value
     if resolution.location is not None:
@@ -350,6 +351,7 @@ def _set_door_resolution(
     if room is not None:
         result.loc[index, "model_building"] = room.building
         result.loc[index, "model_floor"] = room.floor
+        room_code = room.name
     result.loc[index, "model_room_code"] = room_code
     result.loc[index, "candidate_door_count"] = resolution.candidate_door_count
     result.loc[index, "resolution_status"] = resolution.status.value

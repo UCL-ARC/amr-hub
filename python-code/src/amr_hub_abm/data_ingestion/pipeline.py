@@ -26,6 +26,7 @@ from amr_hub_abm.location_data import (
     validate_location_timeseries,
 )
 from amr_hub_abm.read_space_input import SpaceInputReader
+from amr_hub_abm.study_scope import StudyScope
 
 if TYPE_CHECKING:
     from numpy.random import Generator
@@ -43,6 +44,12 @@ class RosterFilterStatus(StrEnum):
     OUTSIDE_SIMULATION_WINDOW = "outside_simulation_window"
     HCW_NOT_ROSTERED = "hcw_not_rostered"
     OUTSIDE_ROSTERED_SHIFT = "outside_rostered_shift"
+
+
+class StudyScopeStatus(StrEnum):
+    """Explicit study-area exclusions, distinct from failed location resolution."""
+
+    OUTSIDE_STUDY_SCOPE = "outside_study_scope"
 
 
 @dataclass(frozen=True)
@@ -117,6 +124,7 @@ def prepare_simulation_location_data(  # noqa: PLR0913
         simulator's location-event contract.
 
     """
+    scope = StudyScope.from_config(config.config_data)
     start_time, end_time = _simulation_window(config)
     source_events = _normalise_source_events(events)
     roster_intervals = _normalise_roster(roster, roster_columns)
@@ -132,7 +140,7 @@ def prepare_simulation_location_data(  # noqa: PLR0913
         patient_floor=patient_floor,
     )
     filtered_report = _filter_report_to_roster(
-        report,
+        _filter_report_to_scope(report, scope),
         roster_intervals,
         start_time=start_time,
         end_time=end_time,
@@ -392,6 +400,25 @@ def _normalise_roster(
         raise InvalidDefinitionError(msg)
     result["hcw_id"] = result["hcw_id"].astype("Int64")
     return result
+
+
+def _filter_report_to_scope(
+    report: LocationEventPreparationReport,
+    scope: StudyScope,
+) -> LocationEventPreparationReport:
+    """Exclude known room codes even when their model door cannot be resolved."""
+    audit = report.audit.copy()
+    audit["location_resolution_status"] = audit["resolution_status"]
+    codes = audit.get("model_room_code", pd.Series(index=audit.index, dtype="string"))
+    excluded = codes.map(scope.excludes)
+    audit.loc[excluded, "resolution_status"] = StudyScopeStatus.OUTSIDE_STUDY_SCOPE
+    excluded_sequences = audit.loc[excluded, "event_sequence"]
+    return LocationEventPreparationReport(
+        location_timeseries=report.location_timeseries.loc[
+            ~report.location_timeseries["event_sequence"].isin(excluded_sequences)
+        ].copy(),
+        audit=audit,
+    )
 
 
 def _filter_report_to_roster(
