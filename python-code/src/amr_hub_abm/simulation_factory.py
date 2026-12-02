@@ -11,7 +11,11 @@ from amr_hub_abm.agent.agent import Agent, AgentType
 from amr_hub_abm.agent.internal_state import InternalStateConfig
 from amr_hub_abm.agent.kinematics import AgentKinematicsConfig
 from amr_hub_abm.config import SimulationConfig
-from amr_hub_abm.exceptions import InvalidDefinitionError, SimulationModeError
+from amr_hub_abm.exceptions import (
+    InvalidDefinitionError,
+    LocationDataValidationError,
+    SimulationModeError,
+)
 from amr_hub_abm.location_data import (
     read_location_timeseries,
     validate_location_timeseries,
@@ -21,6 +25,7 @@ from amr_hub_abm.simulation import Simulation, SimulationMode
 from amr_hub_abm.spatial.furniture import ContentType
 from amr_hub_abm.spatial.location import Location
 from amr_hub_abm.spatial.room import Room
+from amr_hub_abm.study_scope import StudyScope
 from amr_hub_abm.task.task_duration import TaskDurationConfig
 
 logger = logging.getLogger(__name__)
@@ -85,6 +90,14 @@ def create_simulation(
     logger.info("Total simulation time steps: %d", total_steps)
 
     timeseries_data = read_location_timeseries(config.location_data)
+    scope = StudyScope.from_config(config.config_data)
+    room_codes = timeseries_data["location"].str.rsplit(":", n=1).str[-1]
+    if room_codes.map(scope.excludes).any():
+        msg = (
+            "Location events target rooms outside the configured study scope. "
+            "Rebuild the prepared database with study-scope filtering."
+        )
+        raise LocationDataValidationError((msg,))
     validation_report = validate_location_timeseries(
         data=timeseries_data,
         rooms=space_reader.rooms,

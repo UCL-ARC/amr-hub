@@ -10,10 +10,10 @@ _LOCATION_PREFIX = re.compile(
     re.IGNORECASE,
 )
 _FULL_ROOM_CODE = re.compile(
-    r"\b(?P<room_code>[A-Z]\d{2}[A-Z]{2}\d{3})\b", re.IGNORECASE
+    r"\b(?P<room_code>[A-Z]\d{2}[A-Z]{1,2}\d{2,3}[A-Z]?)\b", re.IGNORECASE
 )
 _SHORT_ROOM_CODE = re.compile(
-    r"\b(?P<room_code>[A-Z]{2}\d{2,3})(?:[A-Z])?\b", re.IGNORECASE
+    r"\b(?P<room_code>[A-Z]{1,2}\d{2,3}[A-Z]?)\b", re.IGNORECASE
 )
 
 

@@ -1,0 +1,17 @@
+**
+!python-code/
+!python-code/README.md
+!python-code/pyproject.toml
+!python-code/uv.lock
+!python-code/src/
+!python-code/src/**
+!python-code/tests/
+!python-code/tests/**
+!python-code/contact_analysis/
+!python-code/contact_analysis/generate_extra_hcws.py
+!examples/
+!examples/*.py
+!config/
+!config/*.example.yml
+**/__pycache__/
+python-code/tests/output/

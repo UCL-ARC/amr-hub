@@ -47,6 +47,7 @@ dependencies = [
     { name = "qrcode", extra = ["pil"] },
     { name = "shapely" },
     { name = "solara" },
+    { name = "tqdm" },
     { name = "types-pyyaml" },
     { name = "warp-lang" },
 ]
@@ -92,6 +93,7 @@ requires-dist = [
     { name = "qrcode", extras = ["pil"], specifier = ">=8.2" },
     { name = "shapely", specifier = ">=2.1.2" },
     { name = "solara", specifier = ">=1.57.3" },
+    { name = "tqdm", specifier = ">=4.68.3" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20250915" },
     { name = "warp-lang", specifier = ">=1.13.0" },
 ]

@@ -8,11 +8,13 @@ reference data outside the package boundary.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
 import pandas as pd
+from tqdm import tqdm
 
 from amr_hub_abm.data_ingestion.beds import extract_bed_location
 from amr_hub_abm.data_ingestion.doors import extract_door_location
@@ -75,6 +77,7 @@ def resolve_patient_location_events(  # noqa: PLR0913
     mapping_room_code_column: str = "roomCode",
     mapping_room_column: str = "roomName",
     mapping_bed_column: str = "bedName",
+    show_progress: bool = False,
 ) -> LocationResolutionReport:
     """
     Resolve patient-event location keys to representative room coordinates.
@@ -142,7 +145,13 @@ def resolve_patient_location_events(  # noqa: PLR0913
     )
     result = _initialise_result(events)
 
-    for index, event in result.iterrows():
+    for index, event in tqdm(
+        result.iterrows(),
+        total=len(result),
+        desc="Resolve patient locations",
+        file=sys.stdout,
+        disable=None if show_progress else True,
+    ):
         references = bed_references.loc[
             bed_references[location_id_column] == event[location_id_column]
         ]
@@ -194,13 +203,14 @@ def resolve_patient_location_events(  # noqa: PLR0913
     return _split_report(result)
 
 
-def resolve_door_location_events(
+def resolve_door_location_events(  # noqa: PLR0913
     events: pd.DataFrame,
     door_references: pd.DataFrame,
     rooms: list[Room],
     *,
     location_id_column: str = "locationID",
     door_description_column: str = "descriptiveDoorName",
+    show_progress: bool = False,
 ) -> LocationResolutionReport:
     """
     Resolve door-event location keys to unique model-door coordinates.
@@ -243,7 +253,13 @@ def resolve_door_location_events(
     )
     result = _initialise_result(events)
 
-    for index, event in result.iterrows():
+    for index, event in tqdm(
+        result.iterrows(),
+        total=len(result),
+        desc="Resolve door locations",
+        file=sys.stdout,
+        disable=None if show_progress else True,
+    ):
         references = door_references.loc[
             door_references[location_id_column] == event[location_id_column]
         ]
@@ -329,6 +345,7 @@ def _set_room_resolution(
     if room is not None:
         result.loc[index, "model_building"] = room.building
         result.loc[index, "model_floor"] = room.floor
+        room_code = room.name
     result.loc[index, "model_room_code"] = room_code
     result.loc[index, "resolution_status"] = resolution.status.value
     if resolution.location is not None:
@@ -350,6 +367,7 @@ def _set_door_resolution(
     if room is not None:
         result.loc[index, "model_building"] = room.building
         result.loc[index, "model_floor"] = room.floor
+        room_code = room.name
     result.loc[index, "model_room_code"] = room_code
     result.loc[index, "candidate_door_count"] = resolution.candidate_door_count
     result.loc[index, "resolution_status"] = resolution.status.value
