@@ -20,7 +20,10 @@ import pandas as pd
 import yaml
 
 from amr_hub_abm.config import SimulationConfig
-from amr_hub_abm.data_ingestion.pipeline import build_simulation_location_database
+from amr_hub_abm.data_ingestion.pipeline import (
+    _simulation_window,
+    build_simulation_location_database,
+)
 
 IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 logger = logging.getLogger(__name__)
@@ -176,6 +179,7 @@ def _quoted_table_name(name: str) -> str:
 
 def read_source_inputs(
     config: TrePreparationConfig,
+    simulation_config: SimulationConfig,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Read and standardise approved source tables without modifying the source DB."""
     staffevents = _quoted_table_name(config.staffevents_table)
@@ -206,12 +210,16 @@ def read_source_inputs(
     door_location_id = _quoted_identifier(config.door_location_id)
     door_description = _quoted_identifier(config.door_description)
 
+    start, end = _simulation_window(simulation_config)
+    timestamp = f"TRY_CAST(staffevents.{staff['timestamp']} AS TIMESTAMPTZ)"
+    logger.info("Reading activity in UTC window [%s, %s)", start, end)
     with duckdb.connect(str(config.source_db), read_only=True) as connection:
+        connection.execute("SET TimeZone = 'UTC'")
         events = connection.execute(
             f"""
             SELECT
                 CAST(staffevents.{staff["id"]} AS VARCHAR) AS hcw_id,
-                staffevents.{staff["timestamp"]} AS timestamp,
+                {timestamp} AS timestamp,
                 staffevents.{staff["location_id"]} AS locationID,
                 CASE LOWER(interactiontypes.{interaction["class"]})
                     WHEN LOWER(?) THEN 'attend_patient'
@@ -232,6 +240,7 @@ def read_source_inputs(
                     = interactiontypes.{interaction["id"]}
             WHERE LOWER(interactiontypes.{interaction["class"]})
                 IN (LOWER(?), LOWER(?), LOWER(?))
+                AND {timestamp} >= ? AND {timestamp} < ?
             """,  # noqa: S608
             [
                 config.flowsheet_class,
@@ -241,8 +250,13 @@ def read_source_inputs(
                 config.flowsheet_class,
                 config.door_message_class,
                 config.workstation_class,
+                start.to_pydatetime(),
+                end.to_pydatetime(),
             ],
         ).fetch_df()
+        logger.info(
+            "Read %d in-window activity rows; reading roster boundaries", len(events)
+        )
         roster = connection.execute(
             f"""
             SELECT
@@ -341,7 +355,8 @@ def main() -> None:
     """Build the versioned DuckDB location-event database for one simulation run."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     config = TrePreparationConfig.from_file(parse_args().config)
-    inputs = read_source_inputs(config)
+    simulation_config = SimulationConfig.from_file(config.simulation_config)
+    inputs = read_source_inputs(config, simulation_config)
     events, bed_references, room_code_mappings, door_references, roster = inputs
     report = build_simulation_location_database(
         events,
@@ -349,7 +364,7 @@ def main() -> None:
         room_code_mappings,
         door_references,
         roster,
-        SimulationConfig.from_file(config.simulation_config),
+        simulation_config,
         config.output_db,
         patient_building=config.patient_building,
         patient_floor=config.patient_floor,

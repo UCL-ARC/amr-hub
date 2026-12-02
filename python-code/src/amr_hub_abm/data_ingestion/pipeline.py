@@ -345,7 +345,7 @@ def _normalise_source_events(events: pd.DataFrame) -> pd.DataFrame:
     ]
     source_record_counts = result["eventID"].value_counts()
     result["source_record_count"] = result["eventID"].map(source_record_counts)
-    duplicate_count = int((result["source_record_count"] - 1).sum())
+    duplicate_count = len(result) - len(source_record_counts)
     if duplicate_count:
         logger.warning("Collapsed %d exact duplicate source events", duplicate_count)
     return result.drop_duplicates(subset="eventID").sort_values(
