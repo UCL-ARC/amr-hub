@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from dataclasses import dataclass
 from enum import StrEnum
 from hashlib import sha256
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import duckdb
 import pandas as pd
+from tqdm import tqdm
 
 from amr_hub_abm.data_ingestion.prepared_events import (
     SIMULATOR_EVENT_COLUMNS,
@@ -76,15 +78,19 @@ def prepare_simulation_location_data(  # noqa: PLR0913
     patient_floor: int,
     rng_generator: Generator,
     roster_columns: RosterColumns = DEFAULT_ROSTER_COLUMNS,
+    show_progress: bool = False,
 ) -> LocationEventPreparationReport:
     """
-    Prepare supported events using the configured model and roster coverage.
+    Prepare supported events using the configured model, study scope and roster.
 
     The configured simulation window is authoritative. Roster records only
     determine whether a healthcare worker is eligible to contribute an event at
     a particular time. Events without valid location resolution or roster
     coverage remain in the audit and are logged as warnings rather than being
-    silently included in simulator input.
+    silently included in simulator input. Optional ``study_scope`` exclusions
+    apply to canonical room codes, retaining the original location-resolution
+    outcome in the audit's ``location_resolution_status`` column. They do not
+    remove geometry or restrict transit through excluded spaces.
 
     Parameters
     ----------
@@ -126,7 +132,7 @@ def prepare_simulation_location_data(  # noqa: PLR0913
     """
     scope = StudyScope.from_config(config.config_data)
     start_time, end_time = _simulation_window(config)
-    source_events = _normalise_source_events(events)
+    source_events = _normalise_source_events(events, show_progress=show_progress)
     roster_intervals = _normalise_roster(roster, roster_columns)
     reader = SpaceInputReader(_buildings_path(config), rng_generator)
 
@@ -138,12 +144,14 @@ def prepare_simulation_location_data(  # noqa: PLR0913
         reader.rooms,
         patient_building=patient_building,
         patient_floor=patient_floor,
+        show_progress=show_progress,
     )
     filtered_report = _filter_report_to_roster(
         _filter_report_to_scope(report, scope),
         roster_intervals,
         start_time=start_time,
         end_time=end_time,
+        show_progress=show_progress,
     )
     _log_audit_summary(filtered_report.audit)
 
@@ -151,7 +159,7 @@ def prepare_simulation_location_data(  # noqa: PLR0913
         raise LocationDataValidationError(
             (
                 "No resolved location events remain after reconciliation and roster "
-                "filtering.",
+                "and study-scope filtering.",
             )
         )
 
@@ -251,6 +259,7 @@ def build_simulation_location_database(  # noqa: PLR0913
     patient_floor: int,
     rng_generator: Generator,
     roster_columns: RosterColumns = DEFAULT_ROSTER_COLUMNS,
+    show_progress: bool = False,
 ) -> LocationEventPreparationReport:
     """Prepare and persist a simulator-ready location-event database."""
     report = prepare_simulation_location_data(
@@ -264,7 +273,13 @@ def build_simulation_location_database(  # noqa: PLR0913
         patient_floor=patient_floor,
         rng_generator=rng_generator,
         roster_columns=roster_columns,
+        show_progress=show_progress,
     )
+    if show_progress:
+        logger.info(
+            "Writing %d prepared events and their audit",
+            len(report.location_timeseries),
+        )
     write_location_event_database(report, output_path)
     return report
 
@@ -295,7 +310,9 @@ def _buildings_path(config: SimulationConfig) -> Path:
     return Path(buildings_path)
 
 
-def _normalise_source_events(events: pd.DataFrame) -> pd.DataFrame:
+def _normalise_source_events(
+    events: pd.DataFrame, *, show_progress: bool = False
+) -> pd.DataFrame:
     """Generate provenance keys and collapse exact duplicate source events."""
     required_columns = {
         "locationID",
@@ -337,10 +354,16 @@ def _normalise_source_events(events: pd.DataFrame) -> pd.DataFrame:
     )
     result["eventID"] = [
         _source_event_key(values)
-        for values in zip(
-            *(result[column] for column in source_key_columns),
-            timestamps,
-            strict=True,
+        for values in tqdm(
+            zip(
+                *(result[column] for column in source_key_columns),
+                timestamps,
+                strict=True,
+            ),
+            total=len(result),
+            desc="Index activity",
+            file=sys.stdout,
+            disable=None if show_progress else True,
         )
     ]
     source_record_counts = result["eventID"].value_counts()
@@ -430,11 +453,19 @@ def _filter_report_to_roster(
     *,
     start_time: pd.Timestamp,
     end_time: pd.Timestamp,
+    show_progress: bool = False,
 ) -> LocationEventPreparationReport:
     """Replace resolved statuses when events lack temporal roster coverage."""
     audit = report.audit.copy()
     resolved = audit["resolution_status"] == EventLocationResolutionStatus.RESOLVED
-    for index, event in audit.loc[resolved].iterrows():
+    retained = audit.loc[resolved]
+    for index, event in tqdm(
+        retained.iterrows(),
+        total=len(retained),
+        desc="Check roster coverage",
+        file=sys.stdout,
+        disable=None if show_progress else True,
+    ):
         timestamp = pd.Timestamp(event["timestamp"])
         if timestamp < start_time or timestamp >= end_time:
             audit.loc[index, "resolution_status"] = (

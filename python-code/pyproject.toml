@@ -58,6 +58,7 @@ dependencies = [
   "qrcode[pil]>=8.2",
   "shapely>=2.1.2",
   "solara>=1.57.3",
+  "tqdm>=4.68.3",
   "types-pyyaml>=6.0.12.20250915",
   "warp-lang>=1.13.0"
 ]

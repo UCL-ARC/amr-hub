@@ -71,6 +71,7 @@ def prepare_location_events(  # noqa: PLR0913, PLR0915
     patient_floor: int,
     source_event_id_column: str = "eventID",
     location_id_column: str = "locationID",
+    show_progress: bool = False,
 ) -> LocationEventPreparationReport:
     """
     Prepare supported source events for validated simulator input.
@@ -180,6 +181,7 @@ def prepare_location_events(  # noqa: PLR0913, PLR0915
             building=patient_building,
             floor=patient_floor,
             location_id_column=location_id_column,
+            show_progress=show_progress,
         )
         resolved_reports.extend([patient_report.prepared, patient_report.excluded])
     if not door_events.empty:
@@ -188,6 +190,7 @@ def prepare_location_events(  # noqa: PLR0913, PLR0915
             door_references,
             rooms,
             location_id_column=location_id_column,
+            show_progress=show_progress,
         )
         resolved_reports.extend([door_report.prepared, door_report.excluded])
     if not workstation_events.empty:

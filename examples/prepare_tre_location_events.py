@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import logging
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -353,7 +354,9 @@ def _filter_roster_pairs(roster: pd.DataFrame) -> pd.DataFrame:
 
 def main() -> None:
     """Build the versioned DuckDB location-event database for one simulation run."""
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(levelname)s: %(message)s", stream=sys.stdout
+    )
     config = TrePreparationConfig.from_file(parse_args().config)
     simulation_config = SimulationConfig.from_file(config.simulation_config)
     inputs = read_source_inputs(config, simulation_config)
@@ -369,6 +372,7 @@ def main() -> None:
         patient_building=config.patient_building,
         patient_floor=config.patient_floor,
         rng_generator=np.random.default_rng(),
+        show_progress=True,
     )
     logger.info(
         "Wrote %s simulator events to %s",
