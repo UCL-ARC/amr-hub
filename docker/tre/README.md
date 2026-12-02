@@ -70,6 +70,46 @@ this will start a Python interpreter inside the container.
 
 ## Running Examples
 
+### Prepare TRE events and run the simulation smoke test
+
+Build from the repository root with `docker build -f docker/tre/Dockerfile -t amr-hub-tre:tre .`.
+Inside the TRE, keep the source DuckDB database, room mappings, and floorplan
+in `$HOME/data`. Copy the example YAML configs into `$HOME/config` and put
+generated files in `$HOME/outputs`. Create the directories before running.
+Keep site files out of the build context and the repository.
+
+- In `tre-location-events.yml`, set `source_db` under `/data`, set
+  `simulation_config` to `/workspace/config/simulation.candidate.yml`, and
+  choose a new `output_db` path under `/outputs`. Set the source tables,
+  columns, roster labels, and read-only room mapping query for your data.
+- In `simulation.candidate.yml`, point `buildings_path` into `/data` and
+  `location_data.path` to the preparation config's `output_db`. Use
+  `location_timeseries` as the table. Enter start and end as UTC clock times
+  without offsets. Optional `study_scope.excluded_room_codes` and
+  `study_scope.excluded_room_prefixes` exclude events, not floorplan geometry.
+
+```sh
+docker run --rm -t --network none \
+  -v "$HOME/config:/workspace/config:ro" \
+  -v "$HOME/data:/data:ro" \
+  -v "$HOME/outputs:/outputs:rw" \
+  amr-hub-tre:tre /app/examples/prepare_tre_location_events.py \
+  --config /workspace/config/tre-location-events.yml
+
+docker run --rm --network none \
+  -v "$HOME/config:/workspace/config:ro" \
+  -v "$HOME/data:/data:ro" \
+  -v "$HOME/outputs:/outputs:ro" \
+  amr-hub-tre:tre /app/examples/run_smoke.py \
+  --config /workspace/config/simulation.candidate.yml
+```
+
+The audit covers activity with parseable timestamps in the selected window.
+Roster boundaries can lie outside that window. A completed smoke test confirms
+that prepared inputs load and the model runs, not that trajectories are valid.
+Keep the audit and logs in the TRE. To check both commands with synthetic inputs
+in the built image, run `docker run --rm --network none amr-hub-tre:tre -m pytest tests/test_tre_workflow.py`.
+
 List available examples:
 
 ```bash
