@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from amr_hub_abm.agent.kinematics import MovementStrategy
 from amr_hub_abm.config import sim_config
+from amr_hub_abm.task.routing import perform_journey, plan_journey
 from amr_hub_abm.task.task import TaskProgress, TaskSource
 
 if TYPE_CHECKING:
@@ -151,7 +152,7 @@ def perform_to_be_started_task(
     return _perform_not_started(task, agent, current_time, engine)
 
 
-def _perform_not_started(
+def _perform_not_started(  # noqa: PLR0911
     task: Task, agent: Agent, current_time: int, engine: SpatialQuery
 ) -> bool:
     if not task.prepare(agent=agent):
@@ -172,6 +173,21 @@ def _perform_not_started(
         )
         return False
     assert task.location is not None  # noqa: S101
+
+    journey = plan_journey(agent, task, engine)
+    if journey is not None:
+        if current_time < journey.departure:
+            # Waiting here avoids an idle task consuming the departure window.
+            return True
+        if not task.on_dispatch(agent=agent):
+            return True
+        task.fixed_speed = True
+        agent.journey = journey
+        target_index = next(
+            i for i, candidate in enumerate(agent.tasks) if candidate is task
+        )
+        agent.tasks[target_index:target_index] = journey.crossings
+        return perform_journey(agent, current_time, engine)
 
     task_start_time = task.time_due - task.time_needed
     if agent.movement_strategy == MovementStrategy.DEADLINE_PACED:
