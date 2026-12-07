@@ -1,5 +1,7 @@
 """Test suite for space functions."""
 
+import math
+
 import numpy as np
 import pytest
 import shapely
@@ -15,7 +17,7 @@ from amr_hub_abm.spatial.location import Location
 from amr_hub_abm.spatial.navigation import NavigationMesh, segment_is_clear
 from amr_hub_abm.spatial.room import Room
 from amr_hub_abm.spatial.wall import Wall
-from amr_hub_abm.task.task import Task, TaskProgress, TaskType
+from amr_hub_abm.task.task import Task, TaskDoorAccess, TaskProgress, TaskType
 
 
 @pytest.fixture
@@ -25,7 +27,7 @@ def rng_generator() -> np.random.Generator:
 
 
 def two_room_engine(
-    rng_generator: np.random.Generator, *, doorway: bool
+    rng_generator: np.random.Generator, *, doorway: bool, destination_right: float = 4.0
 ) -> SpatialQuery:
     """Construct two adjacent synthetic rooms with a wall or a doorway."""
     door = Door(
@@ -37,7 +39,7 @@ def two_room_engine(
         access_control=(True, True),
     )
     rooms = []
-    for room_id, left, right in ((1, 0.0, 2.0), (2, 2.0, 4.0)):
+    for room_id, left, right in ((1, 0.0, 2.0), (2, 2.0, destination_right)):
         walls = [
             Wall((left, 0), (right, 0)),
             Wall((left, 2), (right, 2)),
@@ -161,6 +163,195 @@ def test_open_door_remains_traversable(
         engine.move_one_step(agent)
         assert engine.get_room(agent) is not None
     assert agent.location.x == pytest.approx(2.5)
+
+
+def test_door_task_crosses_into_narrow_destination(
+    rng_generator: np.random.Generator,
+) -> None:
+    """A long step must not overshoot a clear crossing into a narrow room."""
+    engine = two_room_engine(rng_generator, doorway=True, destination_right=2.3)
+    door = engine.space[0].floors[0].rooms[0].doors[0]
+    task = TaskDoorAccess(
+        time_needed=2,
+        time_due=1,
+        door=door,
+        building="A",
+        floor=1,
+        destination_room=2,
+        inferred=True,
+    )
+    agent = Agent(
+        idx=1,
+        location=Location(x=1.8, y=1, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.6,
+        stochasticity=0,
+        interaction_radius=0.01,
+    )
+    for current_time in range(10):
+        before = (agent.location.x, agent.location.y)
+        task.update_progress(current_time, agent, engine)
+        after = (agent.location.x, agent.location.y)
+        segment = Point(before) if before == after else LineString([before, after])
+        assert all(
+            not segment.intersects(wall.polygon)
+            and segment.distance(wall.polygon) >= agent.interaction_radius - 1e-9
+            for room in engine.space[0].floors[0].rooms
+            for wall in room.walls or []
+        )
+        if task.progress == TaskProgress.COMPLETED:
+            break
+    assert task.progress == TaskProgress.COMPLETED
+    assert agent.location.x == pytest.approx(2.05)
+    destination = engine.get_room(agent)
+    assert destination is not None
+    assert destination.room_id == 2
+    assert task.time_started is not None
+    assert task.time_completed is not None
+    assert task.time_completed - task.time_started == task.time_needed
+
+
+@pytest.mark.parametrize(
+    ("proposal", "expected"),
+    [
+        ((1.15, 1.3), (0.95, 1.15)),
+        ((0.85, 1.05), (0.85, 1.05)),
+    ],
+)
+def test_stochastic_step_is_bounded_by_waypoint(
+    rng_generator: np.random.Generator,
+    monkeypatch: pytest.MonkeyPatch,
+    proposal: tuple[float, float],
+    expected: tuple[float, float],
+) -> None:
+    """Bound oversized proposals while preserving direction and shorter steps."""
+    engine = two_room_engine(rng_generator, doorway=False)
+    start = (0.75, 1.0)
+    target = (1.0, 1.0)
+    agent = Agent(
+        idx=1,
+        location=Location(x=start[0], y=start[1], floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.5,
+        stochasticity=0.5,
+        interaction_radius=0.01,
+    )
+    engine.head_to_point(agent, target)
+    monkeypatch.setattr(
+        SpatialQuery, "propose_new_coordinates", lambda *_args: proposal
+    )
+    engine.move_one_step(agent)
+    actual = (agent.location.x, agent.location.y)
+    assert actual == pytest.approx(expected)
+    assert math.dist(start, actual) <= math.dist(start, target) + 1e-9
+
+
+def test_stochastic_door_crossing_is_bounded_by_target(
+    rng_generator: np.random.Generator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A random doorway step is bounded without confining it to the source room."""
+    engine = two_room_engine(rng_generator, doorway=True)
+    start = (1.8, 1.0)
+    target = (2.05, 1.0)
+    agent = Agent(
+        idx=1,
+        location=Location(x=start[0], y=start[1], floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.6,
+        stochasticity=0.5,
+        interaction_radius=0.01,
+    )
+    door = engine.space[0].floors[0].rooms[0].doors[0]
+    engine.head_to_door(agent, door, target)
+    monkeypatch.setattr(
+        SpatialQuery, "propose_new_coordinates", lambda *_args: (2.6, 1.3)
+    )
+    engine.move_one_step(agent)
+    actual = (agent.location.x, agent.location.y)
+    assert math.dist(start, actual) == pytest.approx(math.dist(start, target))
+    assert (actual[1] - start[1]) / (actual[0] - start[0]) == pytest.approx(0.3 / 0.8)
+    destination = engine.get_room(agent)
+    assert destination is not None
+    assert destination.room_id == 2
+
+
+def test_stochastic_door_crossing_still_rejects_wall_collision(
+    rng_generator: np.random.Generator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bounded crossing proposal must still clear floor-wide walls."""
+    engine = two_room_engine(rng_generator, doorway=True)
+    start = Location(x=1.8, y=0.65, floor=1, building="A")
+    agent = Agent(
+        idx=1,
+        location=start,
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.6,
+        stochasticity=0.5,
+        interaction_radius=0.01,
+    )
+    door = engine.space[0].floors[0].rooms[0].doors[0]
+    engine.head_to_door(agent, door, (2.05, 1.0))
+    monkeypatch.setattr(
+        SpatialQuery, "propose_new_coordinates", lambda *_args: (2.4, 0.4)
+    )
+    engine.move_one_step(agent)
+    assert agent.location == start
+
+
+def test_door_crossing_permission_does_not_leak_to_next_waypoint(
+    rng_generator: np.random.Generator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ordinary waypoint after crossing remains confined to its room."""
+    engine = two_room_engine(rng_generator, doorway=True)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1.8, y=1, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.6,
+        stochasticity=0,
+        interaction_radius=0.01,
+    )
+    door = engine.space[0].floors[0].rooms[0].doors[0]
+    engine.head_to_door(agent, door, (2.05, 1))
+    engine.move_one_step(agent)
+    assert agent.location.x == pytest.approx(2.05)
+
+    start = agent.location
+    agent.stochasticity = 0.5
+    engine.head_to_point(agent, (2.5, 1))
+    monkeypatch.setattr(
+        SpatialQuery, "propose_new_coordinates", lambda *_args: (1.6, 1)
+    )
+    engine.move_one_step(agent)
+    assert agent.location == start
+
+
+def test_bounded_stochastic_step_still_rejects_wall_crossing(
+    rng_generator: np.random.Generator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Limiting a proposal does not bypass complete-segment wall checks."""
+    engine = two_room_engine(rng_generator, doorway=False)
+    start = Location(x=1.5, y=1, floor=1, building="A")
+    agent = Agent(
+        idx=1,
+        location=start,
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=1,
+        stochasticity=0.5,
+        interaction_radius=0.01,
+    )
+    agent.navigation_waypoint = (0.7, 1)
+    monkeypatch.setattr(
+        SpatialQuery, "propose_new_coordinates", lambda *_args: (3.0, 1.0)
+    )
+    engine.move_one_step(agent)
+    assert agent.location == start
 
 
 def test_door_too_narrow_for_clearance_reports_error(

@@ -83,8 +83,11 @@ interaction radius. If no such approach can be found, it raises a simulation
 error, as it does when no route can be found.
 For a blocked door crossing, CPU door tasks route to a clearance-safe point on
 the source side using the prepared room mesh, then cross when the direct path
-is clear. This does not add another door task or service duration. GPU
-movement is unchanged.
+is clear. A clear crossing is bounded by the distance to the door target but
+still uses floor-wide safety checks. For both crossing and intra-room waypoints,
+an oversized stochastic step is shortened to the remaining waypoint distance
+without changing its direction; shorter random steps are unchanged. This does
+not add another door task or service duration. GPU movement is unchanged.
 
 ## Validation
 

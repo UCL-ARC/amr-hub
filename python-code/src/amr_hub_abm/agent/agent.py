@@ -84,6 +84,7 @@ class Agent:
     navigation_waypoint: tuple[float, float] | None = field(
         default=None, init=False, repr=False
     )
+    navigation_allow_room_crossing: bool = field(default=False, init=False, repr=False)
 
     # NG Added for GPU compatibility placeholder
     use_gpu: bool = field(default=False)

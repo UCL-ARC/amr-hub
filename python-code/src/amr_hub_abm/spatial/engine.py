@@ -206,6 +206,7 @@ class SpatialQuery:
     def head_to_point(self, agent: Agent, point: tuple[float, float]) -> None:
         """Head directly to a clear target, or via a safe intra-room waypoint."""
         agent.navigation_waypoint = None
+        agent.navigation_allow_room_crossing = False
         start = (agent.location.x, agent.location.y)
         room = self.get_room(agent)
         target_room = self.get_room(agent, coords=point)
@@ -287,6 +288,10 @@ class SpatialQuery:
                     raise SimulationModeError(msg)
                 self.head_to_point(agent, approach)
                 return
+            self.head_to_point(agent, target)
+            agent.navigation_waypoint = target
+            agent.navigation_allow_room_crossing = True
+            return
         self.head_to_point(agent, target)
 
     # ------------------------------------------------------------------------------
@@ -327,10 +332,15 @@ class SpatialQuery:
         start = (agent.location.x, agent.location.y)
         waypoint = agent.navigation_waypoint
         speed = agent.movement_speed
+        waypoint_distance = None
         if waypoint is not None:
-            speed = min(speed, math.dist(start, waypoint))
-        current_room = self.get_room(agent) if waypoint is not None else None
-        if waypoint is not None and current_room is None:
+            waypoint_distance = math.dist(start, waypoint)
+            speed = min(speed, waypoint_distance)
+        needs_room_check = (
+            waypoint is not None and not agent.navigation_allow_room_crossing
+        )
+        current_room = self.get_room(agent) if needs_room_check else None
+        if needs_room_check and current_room is None:
             msg = f"Agent {agent.idx} is outside its navigation room."
             raise SimulationModeError(msg)
         regions, walls = self._movement_geometry(agent)
@@ -345,9 +355,17 @@ class SpatialQuery:
             if (
                 waypoint is not None
                 and agent.stochasticity == 0
-                and speed == math.dist(start, waypoint)
+                and speed == waypoint_distance
             ):
                 new_x, new_y = waypoint
+            elif waypoint_distance is not None:
+                delta_x = new_x - start[0]
+                delta_y = new_y - start[1]
+                proposed_distance = math.hypot(delta_x, delta_y)
+                if proposed_distance > waypoint_distance:
+                    scale = waypoint_distance / proposed_distance
+                    new_x = start[0] + delta_x * scale
+                    new_y = start[1] + delta_y * scale
             if current_room is not None and not segment_is_clear(
                 current_room, start, (new_x, new_y), agent.interaction_radius
             ):
@@ -376,6 +394,7 @@ class SpatialQuery:
         """Move the agent one step in the direction of its heading."""
         new_x, new_y = self.try_move_one_step(agent)
         agent.navigation_waypoint = None
+        agent.navigation_allow_room_crossing = False
         self.move_to_location(agent, replace(agent.location, x=new_x, y=new_y))
 
     def step_physics(self, agents: list[Any]) -> None:
