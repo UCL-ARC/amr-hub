@@ -60,11 +60,16 @@ the movement engine checks the complete direct segment against the room and
 physical walls first. If blocked, it constructs and caches a constrained
 triangulation of the room after subtracting wall thickness and the agent's
 interaction radius, then uses shared triangle-edge midpoints as navigation
-waypoints. Proposed movement segments are checked again before acceptance.
+waypoints. CPU movement checks each complete proposed segment against the floor's room
+regions and physical wall polygons, including clearance. If every attempt is
+rejected, the agent stays in place and a warning is logged. Door openings remain
+traversable when they provide enough clearance; landing on a door boundary is
+also supported.
 The mesh uses a conservative mitred wall buffer, so some narrowly feasible
 paths may be excluded. A target outside the walkable area or a disconnected
-route raises a simulation error. This does not yet plan paths to a door in
-another room; GPU movement is unchanged.
+route raises a simulation error. A final leg after a door crossing can use
+intra-room navigation, but a blocked approach to a door in another room is not
+yet routed around obstacles and can stall safely. GPU movement is unchanged.
 
 ## Validation
 
@@ -77,8 +82,10 @@ Run the full tests and pre-commit checks and report existing failures separately
 ## Limits
 
 Straight-line distances are estimates, not obstacle-aware within-room paths.
-Stochastic movement can cause lateness. Door access restrictions retain existing
-simulation semantics; this change does not introduce opening/locking policies.
+Even deterministic detours can therefore lead to late task starts; the journey
+planner does not reserve additional time for them. Stochastic movement can
+also cause lateness. Door access restrictions retain existing simulation
+semantics; this change does not introduce opening/locking policies.
 
 ## References
 

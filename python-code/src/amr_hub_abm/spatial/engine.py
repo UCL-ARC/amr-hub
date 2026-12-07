@@ -11,8 +11,10 @@ import math
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+import shapely
+from shapely.geometry import LineString, Point
+
 from amr_hub_abm.exceptions import SimulationModeError
-from amr_hub_abm.spatial.location import Location
 from amr_hub_abm.spatial.navigation import NavigationMesh, segment_is_clear
 
 if TYPE_CHECKING:
@@ -20,6 +22,7 @@ if TYPE_CHECKING:
 
     from amr_hub_abm.agent.agent import Agent
     from amr_hub_abm.spatial.building import Building
+    from amr_hub_abm.spatial.location import Location
     from amr_hub_abm.spatial.room import Room
 
 logger = logging.getLogger(__name__)
@@ -28,13 +31,21 @@ logger = logging.getLogger(__name__)
 class SpatialQuery:
     """CPU-based spatial resolver and movement engine."""
 
-    __slots__ = ("_navigation_meshes", "max_movement_attempts", "space")
+    __slots__ = (
+        "_floor_geometry",
+        "_navigation_meshes",
+        "max_movement_attempts",
+        "space",
+    )
 
     def __init__(self, space: list[Building], max_movement_attempts: int = 5) -> None:
         """Init."""
         self.space = space
         self.max_movement_attempts = max_movement_attempts
         self._navigation_meshes: dict[tuple[int, float], NavigationMesh] = {}
+        self._floor_geometry: dict[
+            tuple[str, int], tuple[shapely.Geometry, shapely.STRtree]
+        ] = {}
 
     # ------------------------------------------------------------------------------
     def get_room(
@@ -60,8 +71,49 @@ class SpatialQuery:
                 room = floor.find_room_by_location(check_coords)
                 if room:
                     return room
+                point = Point(check_coords)
+                for candidate in floor.rooms:
+                    if (
+                        candidate.walls
+                        and candidate.region.covers(point)
+                        and any(door.line.covers(point) for door in candidate.doors)
+                    ):
+                        return candidate
 
         return None
+
+    def _movement_geometry(
+        self, agent: Agent
+    ) -> tuple[shapely.Geometry, shapely.STRtree]:
+        building_name, floor_number = agent.location.building, agent.location.floor
+        if building_name is None or floor_number is None:
+            msg = f"Agent {agent.idx} has no spatial building or floor."
+            raise SimulationModeError(msg)
+        key = (building_name, floor_number)
+        if key not in self._floor_geometry:
+            floor = next(
+                (
+                    floor
+                    for building in self.space
+                    if building.name == building_name
+                    for floor in building.floors
+                    if floor.floor_number == floor_number
+                ),
+                None,
+            )
+            if floor is None:
+                msg = f"Cannot find floor {floor_number} in building {building_name}."
+                raise SimulationModeError(msg)
+            rooms = [room for room in floor.rooms if room.walls]
+            if not rooms:
+                msg = f"Floor {floor_number} in building {building_name} has no walls."
+                raise SimulationModeError(msg)
+            regions = shapely.union_all([room.region for room in rooms])
+            walls = shapely.STRtree(
+                [wall.polygon for room in rooms for wall in room.walls or []]
+            )
+            self._floor_geometry[key] = (regions, walls)
+        return self._floor_geometry[key]
 
     # ------------------------------------------------------------------------------
 
@@ -160,6 +212,7 @@ class SpatialQuery:
         if waypoint is not None and current_room is None:
             msg = f"Agent {agent.idx} is outside its navigation room."
             raise SimulationModeError(msg)
+        regions, walls = self._movement_geometry(agent)
         for _attempt in range(1, attempts + 1):
             new_x, new_y = self.propose_new_coordinates(
                 start,
@@ -174,38 +227,32 @@ class SpatialQuery:
                 and speed == math.dist(start, waypoint)
             ):
                 new_x, new_y = waypoint
-            if current_room is not None:
-                if segment_is_clear(
-                    current_room, start, (new_x, new_y), agent.interaction_radius
-                ):
-                    return new_x, new_y
+            if current_room is not None and not segment_is_clear(
+                current_room, start, (new_x, new_y), agent.interaction_radius
+            ):
                 continue
-            room = self.get_room(agent, coords=(new_x, new_y))
-            if room is None:
+            end = (new_x, new_y)
+            segment = Point(start) if start == end else LineString([start, end])
+            if not regions.covers(segment) or self.get_room(agent, coords=end) is None:
                 continue
-
-            walls = room.walls
-            if not walls:
-                msg = f"Room {room.name} has no walls defined."
-                raise SimulationModeError(msg)
-
-            if Location.check_intersection_with_walls(
-                new_x,
-                new_y,
-                agent.interaction_radius,
-                walls,
+            nearby = walls.query(
+                segment, predicate="dwithin", distance=max(0, agent.interaction_radius)
+            )
+            if any(
+                segment.intersects(walls.geometries[index])
+                or segment.distance(walls.geometries[index])
+                < agent.interaction_radius - 1e-9
+                for index in nearby
             ):
                 continue
             return new_x, new_y
 
-        if waypoint is not None:
-            logger.warning(
-                "Agent %s could not find a safe step after %s attempts.",
-                agent.idx,
-                attempts,
-            )
-            return start
-        return new_x, new_y
+        logger.warning(
+            "Agent %s could not find a safe step after %s attempts.",
+            agent.idx,
+            attempts,
+        )
+        return start
 
     # ------------------------------------------------------------------------------
 

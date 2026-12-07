@@ -8,6 +8,7 @@ from shapely.geometry import LineString, Point
 from amr_hub_abm.agent.agent import Agent
 from amr_hub_abm.exceptions import SimulationModeError
 from amr_hub_abm.spatial.building import Building
+from amr_hub_abm.spatial.door import Door
 from amr_hub_abm.spatial.engine import SpatialQuery
 from amr_hub_abm.spatial.floor import Floor
 from amr_hub_abm.spatial.location import Location
@@ -21,6 +22,120 @@ from amr_hub_abm.task.task import Task, TaskProgress, TaskType
 def rng_generator() -> np.random.Generator:
     """Fixture providing a random number generator."""
     return np.random.default_rng(seed=42)
+
+
+def two_room_engine(
+    rng_generator: np.random.Generator, *, doorway: bool
+) -> SpatialQuery:
+    """Construct two adjacent synthetic rooms with a wall or a doorway."""
+    door = Door(
+        door_id=1,
+        connecting_rooms=(1, 2),
+        start=(2.0, 0.5),
+        end=(2.0, 1.5),
+        is_open=True,
+        access_control=(True, True),
+    )
+    rooms = []
+    for room_id, left, right in ((1, 0.0, 2.0), (2, 2.0, 4.0)):
+        walls = [
+            Wall((left, 0), (right, 0)),
+            Wall((left, 2), (right, 2)),
+            Wall(
+                (left if room_id == 1 else right, 0),
+                (left if room_id == 1 else right, 2),
+            ),
+        ]
+        if doorway:
+            walls.extend([Wall((2, 0), (2, 0.5)), Wall((2, 1.5), (2, 2))])
+        else:
+            walls.append(Wall((2, 0), (2, 2)))
+        rooms.append(
+            Room(
+                room_id=room_id,
+                name=f"Room {room_id}",
+                building="A",
+                floor=1,
+                contents=[],
+                doors=[door] if doorway else [],
+                walls=walls,
+                rng_generator=rng_generator,
+            )
+        )
+    return SpatialQuery(
+        [Building(name="A", floors=[Floor(floor_number=1, rooms=rooms)])]
+    )
+
+
+@pytest.mark.parametrize(
+    ("start_x", "speed", "radius"),
+    [(1.5, 1.0, 0.01), (1.5, 1.0, 0.0), (1.85, 0.2, 0.01), (1.7, 0.1, 0.15)],
+)
+def test_solid_wall_crossing_is_rejected(
+    rng_generator: np.random.Generator,
+    caplog: pytest.LogCaptureFixture,
+    start_x: float,
+    speed: float,
+    radius: float,
+) -> None:
+    """Reject crossings, wall intersections, and clearance violations."""
+    engine = two_room_engine(rng_generator, doorway=False)
+    start = Location(x=start_x, y=1.0, floor=1, building="A")
+    agent = Agent(
+        idx=1,
+        location=start,
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=speed,
+        interaction_radius=radius,
+        stochasticity=0,
+    )
+
+    engine.move_one_step(agent)
+    assert agent.location == start
+    assert "could not find a safe step after 5 attempts" in caplog.text
+
+
+def test_retry_accepts_safe_step_after_wall_crossing(
+    rng_generator: np.random.Generator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected proposal does not prevent a subsequent safe step."""
+    engine = two_room_engine(rng_generator, doorway=False)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1.5, y=1.0, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.01,
+    )
+    proposals = iter([(2.5, 1.0), (1.6, 1.0)])
+    monkeypatch.setattr(
+        SpatialQuery, "propose_new_coordinates", lambda *_args: next(proposals)
+    )
+    engine.move_one_step(agent)
+    assert agent.location.x == pytest.approx(1.6)
+
+
+@pytest.mark.parametrize("speed", [0.5, 1.0])
+def test_open_door_remains_traversable(
+    rng_generator: np.random.Generator, speed: float
+) -> None:
+    """Allow a safe doorway crossing, including a step ending on the boundary."""
+    engine = two_room_engine(rng_generator, doorway=True)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1.5, y=1.0, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=speed,
+        interaction_radius=0.01,
+        stochasticity=0,
+    )
+
+    for _ in range(round(1 / speed)):
+        engine.move_one_step(agent)
+        assert engine.get_room(agent) is not None
+    assert agent.location.x == pytest.approx(2.5)
 
 
 def test_get_room(rng_generator: np.random.Generator) -> None:
