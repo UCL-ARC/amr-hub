@@ -631,9 +631,10 @@ def test_blocked_path_uses_precomputed_navigation_mesh(
         navigation_radii=[agent.interaction_radius],
     )
     assert calls == 1
+    calls_after_init = calls
     engine.head_to_point(agent, (3.25, 0.75))
     engine.head_to_point(agent, (3.25, 0.75))
-    assert calls == 1
+    assert calls == calls_after_init
 
 
 def test_missing_precomputed_radius_is_reported(

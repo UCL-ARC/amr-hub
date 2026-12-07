@@ -153,8 +153,9 @@ def test_cpu_simulation_precomputes_meshes_for_agent_radii(
         rng_generator=np.random.default_rng(42),
     )
     assert calls == 4
+    calls_before_step = calls
     simulation.step()
-    assert calls == 4
+    assert calls == calls_before_step
 
 
 def test_simulation_step_advances_time(sample_simulation: Simulation) -> None:
