@@ -12,6 +12,7 @@ import shapely.ops
 
 from amr_hub_abm.exceptions import InvalidRoomError, SimulationModeError
 from amr_hub_abm.spatial.location import Location
+from amr_hub_abm.spatial.navigation import triangulate_region
 
 if TYPE_CHECKING:
     from numpy.random import Generator
@@ -31,8 +32,8 @@ class Room:
 
     Non-convex spatial regions are decomposed into constrained Delaunay
     triangles. These cover the room region, not a wall-clearance-adjusted
-    walkable area; CPU navigation builds a separate clearance-aware mesh
-    when needed. Convex and area-only rooms have no triangles. Triangulation
+    walkable area; CPU navigation builds separate clearance-aware meshes at
+    startup. Convex and area-only rooms have no triangles. Triangulation
     requires GEOS 3.10 or newer. If boundary reconstruction falls back to a
     convex hull, the resulting approximation is treated as convex.
     """
@@ -101,9 +102,7 @@ class Room:
             )
 
         if self.walls and not self.region.equals(self.region.convex_hull):
-            self.triangles = tuple(
-                shapely.constrained_delaunay_triangles(self.region).geoms
-            )
+            self.triangles = triangulate_region(self.region)
 
         self.room_hash = (
             self.create_polygon_hash() if self.walls else self.create_name_hash()

@@ -14,6 +14,7 @@ from amr_hub_abm.spatial.building import Building
 from amr_hub_abm.spatial.door import Door
 from amr_hub_abm.spatial.furniture import Content
 from amr_hub_abm.spatial.location import Location
+from amr_hub_abm.spatial.navigation import NavigationMesh
 from amr_hub_abm.spatial.room import Room
 from amr_hub_abm.spatial.wall import Wall
 
@@ -162,6 +163,48 @@ def test_triangulation_preserves_internal_hole(room_with_internal_walls: Room) -
     assert sum(triangle.area for triangle in room.triangles) == pytest.approx(
         room.region.area
     )
+
+
+def test_nonconvex_room_requires_supported_geos(
+    room_with_internal_walls: Room,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Report the installed GEOS version before room triangulation."""
+    monkeypatch.setattr(shapely, "geos_version", (3, 9, 4))
+
+    with pytest.raises(
+        SimulationModeError, match=r"GEOS 3\.10 or newer; found 3\.9\.4"
+    ):
+        Room(
+            room_id=1,
+            name="Room with Internal Walls",
+            building="Test Building",
+            floor=1,
+            walls=room_with_internal_walls.walls,
+            doors=[],
+            contents=[],
+            rng_generator=np.random.default_rng(42),
+        )
+
+
+def test_navigation_mesh_requires_supported_geos(
+    simple_room: Room, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report the installed GEOS version before navigation triangulation."""
+    monkeypatch.setattr(shapely, "geos_version", (3, 9, 4))
+
+    with pytest.raises(
+        SimulationModeError, match=r"GEOS 3\.10 or newer; found 3\.9\.4"
+    ):
+        NavigationMesh.from_room(simple_room, 0.01)
+
+
+def test_navigation_mesh_accepts_geos_310(
+    simple_room: Room, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GEOS 3.10 is the minimum supported triangulation version."""
+    monkeypatch.setattr(shapely, "geos_version", (3, 10, 0))
+    assert NavigationMesh.from_room(simple_room, 0.01).triangles
 
 
 def test_convex_room_has_no_triangulation(simple_room: Room) -> None:

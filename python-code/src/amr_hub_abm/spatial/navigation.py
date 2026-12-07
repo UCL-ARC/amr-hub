@@ -15,10 +15,23 @@ from amr_hub_abm.exceptions import SimulationModeError
 
 if TYPE_CHECKING:
     from shapely.geometry import Polygon
+    from shapely.geometry.base import BaseGeometry
 
     from amr_hub_abm.spatial.room import Room
 
 type Coordinates = tuple[float, float]
+
+
+def triangulate_region(region: BaseGeometry) -> tuple[Polygon, ...]:
+    """Triangulate a polygonal region with a supported GEOS version."""
+    if shapely.geos_version < (3, 10, 0):
+        version = ".".join(map(str, shapely.geos_version))
+        msg = (
+            f"Room triangulation requires GEOS 3.10 or newer; found {version}. "
+            "Install a Shapely wheel or rebuild Shapely against a newer GEOS"
+        )
+        raise SimulationModeError(msg)
+    return tuple(shapely.constrained_delaunay_triangles(region).geoms)
 
 
 def segment_is_clear(
@@ -60,7 +73,7 @@ class NavigationMesh:
         walkable = room.region.difference(obstacles)
         if walkable.is_empty:
             return cls((), (), nx.Graph())
-        triangles = tuple(shapely.constrained_delaunay_triangles(walkable).geoms)
+        triangles = triangulate_region(walkable)
         portals: list[list[Coordinates]] = [[] for _ in triangles]
         for i, j in itertools.combinations(range(len(triangles)), 2):
             edge = triangles[i].boundary.intersection(triangles[j].boundary)

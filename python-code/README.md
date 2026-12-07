@@ -37,6 +37,8 @@ This project is developed in collaboration with the [Centre for Advanced Researc
 ### Prerequisites
 
 `amr-hub-abm` requires **Python 3.13** or higher.
+Room triangulation also requires **GEOS 3.10 or newer**. Shapely wheels include
+GEOS; if building Shapely from source, link it against a compatible GEOS version.
 
 We recommend using a virtual environment manager such as [Conda](https://docs.conda.io/projects/conda/en/stable/) or [venv](https://docs.python.org/3/library/venv.html) to create an isolated environment for the package.
 
