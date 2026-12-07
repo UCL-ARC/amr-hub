@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
     from amr_hub_abm.agent.agent import Agent
     from amr_hub_abm.spatial.building import Building
+    from amr_hub_abm.spatial.door import Door
     from amr_hub_abm.spatial.location import Location
     from amr_hub_abm.spatial.room import Room
 
@@ -135,6 +136,22 @@ class SpatialQuery:
             self._floor_geometry[key] = (regions, walls)
         return self._floor_geometry[key]
 
+    @staticmethod
+    def _floor_segment_is_clear(
+        segment: shapely.Geometry,
+        regions: shapely.Geometry,
+        walls: shapely.STRtree,
+        clearance: float,
+    ) -> bool:
+        if not regions.covers(segment):
+            return False
+        nearby = walls.query(segment, predicate="dwithin", distance=max(0, clearance))
+        return all(
+            not segment.intersects(walls.geometries[index])
+            and segment.distance(walls.geometries[index]) >= clearance - 1e-9
+            for index in nearby
+        )
+
     # ------------------------------------------------------------------------------
 
     # ------------------------------------------------------------------------------
@@ -204,6 +221,46 @@ class SpatialQuery:
         delta_y = point[1] - start[1]
         agent.heading_rad = math.atan2(delta_y, delta_x) % (2 * math.pi)
 
+    def head_to_door(
+        self, agent: Agent, door: Door, target: tuple[float, float]
+    ) -> None:
+        """Approach an obstructed doorway from the current room before crossing."""
+        room = self.get_room(agent)
+        destination = self.get_room(agent, coords=target)
+        if (
+            room is not None
+            and destination is not None
+            and room is not destination
+            and room.room_id in door.connecting_rooms
+            and destination.room_id in door.connecting_rooms
+        ):
+            start = (agent.location.x, agent.location.y)
+            segment = Point(start) if start == target else LineString([start, target])
+            regions, walls = self._movement_geometry(agent)
+            if not self._floor_segment_is_clear(
+                segment, regions, walls, agent.interaction_radius
+            ):
+                if door.start is None or door.end is None:
+                    msg = f"Door {door.door_id} has no spatial endpoints."
+                    raise SimulationModeError(msg)
+                approach = (
+                    door.start[0] + door.end[0] - target[0],
+                    door.start[1] + door.end[1] - target[1],
+                )
+                if self.get_room(agent, coords=approach) is not room or not (
+                    self._floor_segment_is_clear(
+                        Point(approach), regions, walls, agent.interaction_radius
+                    )
+                ):
+                    msg = f"No clearance-safe approach to door {door.door_id}."
+                    raise SimulationModeError(msg)
+                if math.dist(start, approach) <= 1e-8:
+                    msg = f"No clearance-safe crossing through door {door.door_id}."
+                    raise SimulationModeError(msg)
+                self.head_to_point(agent, approach)
+                return
+        self.head_to_point(agent, target)
+
     # ------------------------------------------------------------------------------
 
     # ------------------------------------------------------------------------------
@@ -269,16 +326,10 @@ class SpatialQuery:
                 continue
             end = (new_x, new_y)
             segment = Point(start) if start == end else LineString([start, end])
-            if not regions.covers(segment) or self.get_room(agent, coords=end) is None:
+            if self.get_room(agent, coords=end) is None:
                 continue
-            nearby = walls.query(
-                segment, predicate="dwithin", distance=max(0, agent.interaction_radius)
-            )
-            if any(
-                segment.intersects(walls.geometries[index])
-                or segment.distance(walls.geometries[index])
-                < agent.interaction_radius - 1e-9
-                for index in nearby
+            if not self._floor_segment_is_clear(
+                segment, regions, walls, agent.interaction_radius
             ):
                 continue
             return new_x, new_y

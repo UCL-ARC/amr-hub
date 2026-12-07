@@ -163,6 +163,23 @@ def test_open_door_remains_traversable(
     assert agent.location.x == pytest.approx(2.5)
 
 
+def test_door_too_narrow_for_clearance_reports_error(
+    rng_generator: np.random.Generator,
+) -> None:
+    """An impassable opening must not cause an endless approach loop."""
+    engine = two_room_engine(rng_generator, doorway=True)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1.5, y=1, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.41,
+    )
+    door = engine.space[0].floors[0].rooms[0].doors[0]
+    with pytest.raises(SimulationModeError, match="No clearance-safe approach"):
+        engine.head_to_door(agent, door, (2.05, 1))
+
+
 def test_get_room(rng_generator: np.random.Generator) -> None:
     """Test identifying the room containing a given location via the engine."""
     # Room 1: x from 0 to 10

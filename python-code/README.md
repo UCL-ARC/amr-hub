@@ -86,7 +86,7 @@ pip install -e ".[test]"
 
 ### Running the simulation
 
-The simulation is driven by `simulate()` in `src/amr_hub_abm/run.py`, which is called by example driver scripts in `examples/`.
+The simulation is driven by `simulate()` in `src/amr_hub_abm/run.py`, which is called by example driver scripts in `../examples/`.
 
 #### Configuration
 
@@ -139,10 +139,10 @@ DuckDB input.
 
 #### Running from the terminal
 
-The simplest way to run a simulation is via `examples/simple.py`:
+From the `python-code` directory, run the simplest simulation example:
 
 ```bash
-uv run python examples/simple.py
+uv run python ../examples/simple.py
 ```
 
 This calls `simulate()` with default flags. To customize, edit `simple.py` and pass arguments to `simulate()`:

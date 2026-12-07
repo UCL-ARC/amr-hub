@@ -75,10 +75,10 @@ also supported.
 The mesh uses a conservative mitred wall buffer, so some narrowly feasible
 paths may be excluded. For a target outside the walkable area, the engine can
 sometimes select a safe approach within the interaction radius; otherwise it
-raises a simulation error, as does a disconnected route. A final leg after a
-door crossing can use intra-room navigation, but a blocked approach to a door in
-another room is not yet routed around obstacles and can stall safely. GPU
-movement is unchanged.
+raises a simulation error, as does a disconnected route. For a blocked door
+crossing, CPU door tasks route to a clearance-safe point on the source side
+using the prepared room mesh, then cross when the direct path is clear. This
+does not add another door task or service duration. GPU movement is unchanged.
 
 ## Validation
 

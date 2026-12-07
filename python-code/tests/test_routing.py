@@ -7,6 +7,7 @@ from typing import cast
 import numpy as np
 import pandas as pd
 import pytest
+import shapely
 import warp as wp
 from shapely.geometry import LineString, Point
 
@@ -201,8 +202,18 @@ def test_wait_then_cross_in_order(corridor: tuple[Agent, Task, SpatialQuery]) ->
     assert task.lateness_steps == 0
 
 
-def test_journey_into_concave_room_records_detour_lateness() -> None:
-    """A safe final-room detour can exceed the straight-line journey estimate."""
+@pytest.mark.parametrize(
+    ("reverse", "recorded"), [(False, False), (True, False), (True, True)]
+)
+@pytest.mark.parametrize("stochasticity", [0.0, 0.05])
+def test_journey_with_concave_room_records_detour_lateness(
+    stochasticity: float,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    reverse: bool,
+    recorded: bool,
+) -> None:
+    """Safely approach inferred and recorded doors and complete detoured journeys."""
     rng = np.random.default_rng(42)
     door = Door(
         door_id=1,
@@ -247,15 +258,34 @@ def test_journey_into_concave_room_records_detour_lateness() -> None:
         rng_generator=rng,
     )
     floor = Floor(floor_number=1, rooms=[source, destination])
-    target = Location(x=3.25, y=0.75, floor=1, building="A")
-    task = Task(time_needed=1, time_due=60, location=target)
+    target = (
+        Location(x=-1, y=3, floor=1, building="A")
+        if reverse
+        else Location(x=3.25, y=0.75, floor=1, building="A")
+    )
+    task = (
+        TaskDoorAccess(
+            time_needed=2,
+            time_due=60,
+            door=door,
+            building="A",
+            floor=1,
+            destination_room=1,
+        )
+        if recorded
+        else Task(time_needed=1, time_due=60, location=target)
+    )
     agent = Agent(
         idx=1,
-        location=Location(x=-1, y=3, floor=1, building="A"),
+        location=(
+            Location(x=3.25, y=0.75, floor=1, building="A")
+            if reverse
+            else Location(x=-1, y=3, floor=1, building="A")
+        ),
         heading_rad=0,
         rng_generator=rng,
         movement_speed=0.2,
-        stochasticity=0,
+        stochasticity=stochasticity,
         interaction_radius=0.01,
         tasks=[task],
     )
@@ -263,8 +293,13 @@ def test_journey_into_concave_room_records_detour_lateness() -> None:
         [Building(name="A", floors=[floor])],
         navigation_radii=[agent.interaction_radius],
     )
+
+    def fail_if_triangulated(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Door movement must use precomputed navigation meshes.")
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", fail_if_triangulated)
     journey = plan_journey(agent, task, engine)
-    assert journey is not None
+    assert (journey is None) == recorded
     for current_time in range(150):
         before = (agent.location.x, agent.location.y)
         agent.perform_task(current_time, engine)
@@ -282,6 +317,14 @@ def test_journey_into_concave_room_records_detour_lateness() -> None:
     assert task.progress == TaskProgress.COMPLETED
     assert task.lateness_steps > 0
     assert task.time_due == 60
+    door_tasks = [item for item in agent.tasks if isinstance(item, TaskDoorAccess)]
+    assert len(door_tasks) == 1
+    assert door_tasks[0].inferred is not recorded
+    assert door_tasks[0].time_started is not None
+    assert door_tasks[0].time_completed is not None
+    assert door_tasks[0].time_completed - door_tasks[0].time_started == (
+        task.time_needed if recorded else agent.routing_door_duration
+    )
 
 
 def test_late_departure(corridor: tuple[Agent, Task, SpatialQuery]) -> None:
