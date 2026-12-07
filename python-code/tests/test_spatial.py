@@ -465,6 +465,50 @@ def test_safe_position_outside_mesh_can_navigate(
     assert engine.is_target_reached(agent.location, target, clearance)
 
 
+@pytest.mark.parametrize("target_xy", [(0.13, 2.0), (3.25, 0.13)])
+@pytest.mark.parametrize("stochasticity", [0.0, 0.05])
+def test_task_with_unsafe_target_uses_reachable_safe_approach(
+    l_shaped_room: Room,
+    rng_generator: np.random.Generator,
+    monkeypatch: pytest.MonkeyPatch,
+    target_xy: tuple[float, float],
+    stochasticity: float,
+) -> None:
+    """Reach a task whose safe interaction area is not on the direct line."""
+    clearance = 0.11
+    target = Location(x=target_xy[0], y=target_xy[1], floor=1, building="A")
+    task = Task(time_needed=1, time_due=1, location=target)
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.75, y=3.25, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.05,
+        stochasticity=stochasticity,
+        interaction_radius=clearance,
+        tasks=[task],
+    )
+    engine = SpatialQuery(
+        [Building(name="A", floors=[Floor(floor_number=1, rooms=[l_shaped_room])])],
+        navigation_radii=[clearance],
+    )
+    assert not segment_is_clear(l_shaped_room, target_xy, target_xy, clearance)
+
+    def fail_if_triangulated(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Task approach must use the precomputed navigation mesh.")
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", fail_if_triangulated)
+    for current_time in range(300):
+        before = (agent.location.x, agent.location.y)
+        agent.perform_task(current_time, engine)
+        after = (agent.location.x, agent.location.y)
+        assert segment_is_clear(l_shaped_room, before, after, clearance)
+        if task.progress == TaskProgress.COMPLETED:
+            break
+    assert task.progress == TaskProgress.COMPLETED
+    assert engine.is_target_reached(agent.location, target, clearance)
+
+
 def test_zero_clearance_still_rejects_physical_wall(l_shaped_room: Room) -> None:
     """Zero extra clearance does not make the wall polygon traversable."""
     assert not segment_is_clear(l_shaped_room, (0.75, 3.25), (1.45, 3.25), 0.0)
@@ -742,12 +786,21 @@ def test_unreachable_target_reports_navigation_error(
         navigation_radii=[agent.interaction_radius],
     )
 
-    with pytest.raises(SimulationModeError, match="outside the walkable area"):
+    with pytest.raises(SimulationModeError, match="No clearance-safe approach"):
         engine.head_to_point(agent, (0.05, 2.0))
 
 
+@pytest.mark.parametrize(
+    ("target", "error"),
+    [
+        ((4.25, 1.0), "No clearance-safe route"),
+        ((4.25, 0.13), "No clearance-safe approach"),
+    ],
+)
 def test_disconnected_walkable_areas_report_no_route(
     rng_generator: np.random.Generator,
+    target: tuple[float, float],
+    error: str,
 ) -> None:
     """A passage narrower than the clearance does not connect the two sides."""
     vertices = [
@@ -791,5 +844,5 @@ def test_disconnected_walkable_areas_report_no_route(
         navigation_radii=[agent.interaction_radius],
     )
 
-    with pytest.raises(SimulationModeError, match="No clearance-safe route"):
-        engine.head_to_point(agent, (4.25, 1.0))
+    with pytest.raises(SimulationModeError, match=error):
+        engine.head_to_point(agent, target)

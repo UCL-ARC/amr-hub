@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import networkx as nx
 import shapely
 from shapely.geometry import LineString, Point
+from shapely.ops import nearest_points
 
 from amr_hub_abm.exceptions import SimulationModeError
 
@@ -91,6 +92,33 @@ class NavigationMesh:
                 graph.add_edge(start, end, weight=math.dist(start, end))
         return cls(triangles, tuple(tuple(p) for p in portals), graph)
 
+    def _connect_point(
+        self,
+        graph: nx.Graph,
+        room: Room,
+        point: Coordinates,
+        clearance: float,
+    ) -> None:
+        graph.add_node(point)
+        containing = [
+            i
+            for i, triangle in enumerate(self.triangles)
+            if triangle.covers(Point(point))
+        ]
+        if not containing:
+            if not segment_is_clear(room, point, point, clearance):
+                msg = (
+                    f"Point {point} is outside the walkable area of room "
+                    f"{room.name} at clearance {clearance}."
+                )
+                raise SimulationModeError(msg)
+            portals = self.graph.nodes
+        else:
+            portals = {portal for i in containing for portal in self.portals[i]}
+        for portal in portals:
+            if segment_is_clear(room, point, portal, clearance):
+                graph.add_edge(point, portal, weight=math.dist(point, portal))
+
     def next_waypoint(
         self, room: Room, start: Coordinates, target: Coordinates, clearance: float
     ) -> Coordinates:
@@ -100,25 +128,7 @@ class NavigationMesh:
             raise SimulationModeError(msg)
         graph = self.graph.copy()
         for point in (start, target):
-            graph.add_node(point)
-            containing = [
-                i
-                for i, triangle in enumerate(self.triangles)
-                if triangle.covers(Point(point))
-            ]
-            if not containing:
-                if not segment_is_clear(room, point, point, clearance):
-                    msg = (
-                        f"Point {point} is outside the walkable area of room "
-                        f"{room.name} at clearance {clearance}."
-                    )
-                    raise SimulationModeError(msg)
-                portals = self.graph.nodes
-            else:
-                portals = {portal for i in containing for portal in self.portals[i]}
-            for portal in portals:
-                if segment_is_clear(room, point, portal, clearance):
-                    graph.add_edge(point, portal, weight=math.dist(point, portal))
+            self._connect_point(graph, room, point, clearance)
 
         try:
             path = nx.shortest_path(graph, start, target, weight="weight")
@@ -128,3 +138,35 @@ class NavigationMesh:
             )
             raise SimulationModeError(msg) from exc
         return path[1]
+
+    def next_approach_waypoint(
+        self, room: Room, start: Coordinates, target: Coordinates, clearance: float
+    ) -> Coordinates:
+        """Find a route to a safe point within the target's interaction radius."""
+        if not self.triangles:
+            msg = f"Room {room.name} has no walkable area at clearance {clearance}."
+            raise SimulationModeError(msg)
+        graph = self.graph.copy()
+        self._connect_point(graph, room, start, clearance)
+        paths = nx.single_source_dijkstra_path(graph, start, weight="weight")
+        target_point = Point(target)
+        for i, triangle in enumerate(self.triangles):
+            nearest, _ = nearest_points(triangle, target_point)
+            approach = (nearest.x, nearest.y)
+            if math.dist(approach, target) > clearance or not segment_is_clear(
+                room, approach, approach, clearance
+            ):
+                continue
+            if segment_is_clear(room, start, approach, clearance):
+                return approach
+            for portal in self.portals[i]:
+                if portal in paths and segment_is_clear(
+                    room, portal, approach, clearance
+                ):
+                    path = paths[portal]
+                    return path[1] if len(path) > 1 else approach
+        msg = (
+            f"No clearance-safe approach in room {room.name} from {start} "
+            f"within {clearance} of {target}."
+        )
+        raise SimulationModeError(msg)

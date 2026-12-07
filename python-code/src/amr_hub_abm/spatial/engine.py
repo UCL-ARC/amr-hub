@@ -199,7 +199,7 @@ class SpatialQuery:
                         point[1] + (start[1] - point[1]) * fraction,
                     )
                     if segment_is_clear(
-                        room, approach, approach, agent.interaction_radius
+                        room, start, approach, agent.interaction_radius
                     ):
                         point = approach
                 if not segment_is_clear(room, start, point, agent.interaction_radius):
@@ -211,9 +211,15 @@ class SpatialQuery:
                             "radius when constructing SpatialQuery."
                         )
                         raise SimulationModeError(msg)
-                    point = self._navigation_meshes[key].next_waypoint(
-                        room, start, point, agent.interaction_radius
-                    )
+                    mesh = self._navigation_meshes[key]
+                    if segment_is_clear(room, point, point, agent.interaction_radius):
+                        point = mesh.next_waypoint(
+                            room, start, point, agent.interaction_radius
+                        )
+                    else:
+                        point = mesh.next_approach_waypoint(
+                            room, start, point, agent.interaction_radius
+                        )
                 agent.navigation_waypoint = point
             elif room.triangles or math.dist(start, point) <= agent.movement_speed:
                 agent.navigation_waypoint = point
