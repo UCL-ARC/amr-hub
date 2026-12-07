@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from shapely.geometry import LineString, Point
 
 from amr_hub_abm.agent.agent import Agent
 from amr_hub_abm.spatial.building import Building
@@ -10,6 +11,7 @@ from amr_hub_abm.spatial.floor import Floor
 from amr_hub_abm.spatial.location import Location
 from amr_hub_abm.spatial.room import Room
 from amr_hub_abm.spatial.wall import Wall
+from amr_hub_abm.task.task import Task, TaskProgress, TaskType
 
 
 @pytest.fixture
@@ -126,3 +128,99 @@ def test_estimate_time_to_reach_location(rng_generator: np.random.Generator) -> 
     engine = SpatialQuery(space=[])
 
     assert engine.estimate_time_to_reach_location(agent, target_loc) == 2.5
+
+
+@pytest.fixture
+def l_shaped_room(rng_generator: np.random.Generator) -> Room:
+    """Create an L-shaped room with 0.2 m thick walls and no doors."""
+    vertices = [
+        (0.0, 0.0),
+        (4.0, 0.0),
+        (4.0, 1.5),
+        (1.5, 1.5),
+        (1.5, 4.0),
+        (0.0, 4.0),
+    ]
+    walls = [
+        Wall(start, end)
+        for start, end in zip(vertices, [*vertices[1:], vertices[0]], strict=True)
+    ]
+    return Room(
+        room_id=1,
+        name="L-shaped room",
+        building="A",
+        floor=1,
+        contents=[],
+        doors=[],
+        walls=walls,
+        rng_generator=rng_generator,
+    )
+
+
+def test_l_shaped_room_has_a_safe_route_around_the_corner(l_shaped_room: Room) -> None:
+    """The direct path is blocked, but a clearance-safe route exists."""
+    start = (0.75, 3.25)
+    target = (3.25, 0.75)
+    direct_path = LineString([start, target])
+    example_route = LineString([start, (0.75, 0.75), target])
+    assert l_shaped_room.walls is not None
+
+    assert l_shaped_room.contains_point(start)
+    assert l_shaped_room.contains_point(target)
+    assert not l_shaped_room.region.covers(direct_path)
+    assert any(direct_path.intersects(wall.polygon) for wall in l_shaped_room.walls)
+    assert l_shaped_room.region.covers(example_route)
+    assert all(
+        example_route.distance(wall.polygon) >= 0.11 for wall in l_shaped_room.walls
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="CPU movement does not yet navigate safely around a concave room (#271)",
+)
+def test_agent_navigates_l_shaped_room_without_crossing_walls(
+    l_shaped_room: Room, rng_generator: np.random.Generator
+) -> None:
+    """Reach a task around a corner while every movement segment remains safe."""
+    target = Location(x=3.25, y=0.75, floor=1, building="A")
+    task = Task(
+        time_needed=1, time_due=1, location=target, task_type=TaskType.GOTO_LOCATION
+    )
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.75, y=3.25, floor=1, building="A"),
+        heading_rad=0.0,
+        rng_generator=rng_generator,
+        interaction_radius=0.11,
+        movement_speed=0.1,
+        stochasticity=0.0,
+        tasks=[task],
+    )
+    floor = Floor(floor_number=1, rooms=[l_shaped_room])
+    engine = SpatialQuery(space=[Building(name="A", floors=[floor])])
+    assert l_shaped_room.walls is not None
+
+    for current_time in range(200):
+        before = (agent.location.x, agent.location.y)
+        agent.perform_task(current_time=current_time, engine=engine)
+        after = (agent.location.x, agent.location.y)
+        segment = LineString([before, after]) if before != after else Point(before)
+
+        assert l_shaped_room.region.covers(segment), (
+            f"Movement at step {current_time} left the room: {before} -> {after}"
+        )
+        assert all(
+            segment.distance(wall.polygon) >= agent.interaction_radius - 1e-9
+            for wall in l_shaped_room.walls
+        ), (
+            f"Movement at step {current_time} violated wall clearance: "
+            f"{before} -> {after}"
+        )
+
+        if task.progress == TaskProgress.COMPLETED:
+            break
+
+    assert task.progress == TaskProgress.COMPLETED
+    assert engine.is_target_reached(agent.location, target, agent.interaction_radius)
