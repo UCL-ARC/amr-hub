@@ -73,12 +73,15 @@ rejected, the agent stays in place and a warning is logged. Door openings remain
 traversable when they provide enough clearance; landing on a door boundary is
 also supported.
 The mesh uses a conservative mitred wall buffer, so some narrowly feasible
-paths may be excluded. For a target outside the walkable area, the engine can
-sometimes select a safe approach within the interaction radius; otherwise it
-raises a simulation error, as does a disconnected route. For a blocked door
-crossing, CPU door tasks route to a clearance-safe point on the source side
-using the prepared room mesh, then cross when the direct path is clear. This
-does not add another door task or service duration. GPU movement is unchanged.
+paths may be excluded. A clearance-safe start or target outside the mesh is
+connected to existing portals only where the complete connecting segment is
+safe; no triangulation is needed during movement. For an unsafe target, the
+engine can sometimes select a safe approach within the interaction radius;
+otherwise it raises a simulation error, as it does when no route can be found.
+For a blocked door crossing, CPU door tasks route to a clearance-safe point on
+the source side using the prepared room mesh, then cross when the direct path
+is clear. This does not add another door task or service duration. GPU
+movement is unchanged.
 
 ## Validation
 

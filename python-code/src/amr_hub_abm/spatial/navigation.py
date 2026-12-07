@@ -107,15 +107,18 @@ class NavigationMesh:
                 if triangle.covers(Point(point))
             ]
             if not containing:
-                msg = (
-                    f"Point {point} is outside the walkable area of room {room.name} "
-                    f"at clearance {clearance}."
-                )
-                raise SimulationModeError(msg)
-            for i in containing:
-                for portal in self.portals[i]:
-                    if segment_is_clear(room, point, portal, clearance):
-                        graph.add_edge(point, portal, weight=math.dist(point, portal))
+                if not segment_is_clear(room, point, point, clearance):
+                    msg = (
+                        f"Point {point} is outside the walkable area of room "
+                        f"{room.name} at clearance {clearance}."
+                    )
+                    raise SimulationModeError(msg)
+                portals = self.graph.nodes
+            else:
+                portals = {portal for i in containing for portal in self.portals[i]}
+            for portal in portals:
+                if segment_is_clear(room, point, portal, clearance):
+                    graph.add_edge(point, portal, weight=math.dist(point, portal))
 
         try:
             path = nx.shortest_path(graph, start, target, weight="weight")

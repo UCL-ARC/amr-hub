@@ -12,7 +12,7 @@ from amr_hub_abm.spatial.door import Door
 from amr_hub_abm.spatial.engine import SpatialQuery
 from amr_hub_abm.spatial.floor import Floor
 from amr_hub_abm.spatial.location import Location
-from amr_hub_abm.spatial.navigation import segment_is_clear
+from amr_hub_abm.spatial.navigation import NavigationMesh, segment_is_clear
 from amr_hub_abm.spatial.room import Room
 from amr_hub_abm.spatial.wall import Wall
 from amr_hub_abm.task.task import Task, TaskProgress, TaskType
@@ -402,6 +402,67 @@ def test_agent_navigates_l_shaped_room_without_crossing_walls(
 
     assert task.progress == TaskProgress.COMPLETED
     assert engine.is_target_reached(agent.location, target, agent.interaction_radius)
+
+
+@pytest.mark.parametrize("outside_start", [True, False])
+@pytest.mark.parametrize("stochasticity", [0.0, 0.05])
+def test_safe_position_outside_mesh_can_navigate(
+    l_shaped_room: Room,
+    rng_generator: np.random.Generator,
+    monkeypatch: pytest.MonkeyPatch,
+    stochasticity: float,
+    *,
+    outside_start: bool,
+) -> None:
+    """Connect safe endpoints outside the conservative mesh without rebuilding it."""
+    clearance = 0.11
+    outside = (1.32, 1.32)
+    inside = (0.75, 3.25)
+    mesh = NavigationMesh.from_room(l_shaped_room, clearance)
+    assert segment_is_clear(l_shaped_room, outside, outside, clearance)
+    assert not any(triangle.covers(Point(outside)) for triangle in mesh.triangles)
+    assert not segment_is_clear(l_shaped_room, outside, inside, clearance)
+
+    start, destination = ((1.25, 1.25), inside) if outside_start else (inside, outside)
+    target = Location(x=destination[0], y=destination[1], floor=1, building="A")
+    task = Task(time_needed=1, time_due=1, location=target)
+    agent = Agent(
+        idx=1,
+        location=Location(x=start[0], y=start[1], floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.05,
+        stochasticity=stochasticity,
+        interaction_radius=clearance,
+        tasks=[task],
+    )
+    engine = SpatialQuery(
+        [Building(name="A", floors=[Floor(floor_number=1, rooms=[l_shaped_room])])],
+        navigation_radii=[clearance],
+    )
+
+    def fail_if_triangulated(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Routing must use the precomputed navigation mesh.")
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", fail_if_triangulated)
+    if outside_start:
+        assert any(triangle.covers(Point(start)) for triangle in mesh.triangles)
+        assert segment_is_clear(l_shaped_room, start, outside, clearance)
+        with monkeypatch.context() as movement:
+            movement.setattr(
+                SpatialQuery, "propose_new_coordinates", lambda *_args: outside
+            )
+            engine.move_one_step(agent)
+        assert (agent.location.x, agent.location.y) == outside
+    for current_time in range(300):
+        before = (agent.location.x, agent.location.y)
+        agent.perform_task(current_time, engine)
+        after = (agent.location.x, agent.location.y)
+        assert segment_is_clear(l_shaped_room, before, after, clearance)
+        if task.progress == TaskProgress.COMPLETED:
+            break
+    assert task.progress == TaskProgress.COMPLETED
+    assert engine.is_target_reached(agent.location, target, clearance)
 
 
 def test_zero_clearance_still_rejects_physical_wall(l_shaped_room: Room) -> None:
