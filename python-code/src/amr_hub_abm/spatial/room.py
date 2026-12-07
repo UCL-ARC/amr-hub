@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -178,10 +179,30 @@ class Room:
 
         return self.region.contains(shapely.geometry.Point(point))
 
-    def get_random_point(self, max_attempts: int = 1000) -> tuple[float, float]:
-        """Get a random point within the room."""
+    def get_random_point(
+        self, max_attempts: int = 1000, *, clearance: float = 0.1
+    ) -> tuple[float, float]:
+        """
+        Get a random point within the room with the required wall clearance.
+
+        Parameters
+        ----------
+        max_attempts : int
+            Maximum number of candidate points to sample.
+        clearance : float
+            Minimum distance from physical wall polygons in metres.
+
+        Returns
+        -------
+        tuple[float, float]
+            A clearance-safe point inside the room.
+
+        """
         if not self.walls:
             msg = "Cannot get random point without walls."
+            raise SimulationModeError(msg)
+        if not math.isfinite(clearance) or clearance < 0:
+            msg = "Random point clearance must be finite and non-negative."
             raise SimulationModeError(msg)
 
         minx, miny, maxx, maxy = self.region.bounds
@@ -191,16 +212,22 @@ class Room:
                 self.rng_generator.uniform(minx, maxx),
                 self.rng_generator.uniform(miny, maxy),
             )
-            if self.region.contains(
-                random_point
-            ) and not Location.check_intersection_with_walls(
-                random_point.x, random_point.y, 0.1, self.walls
-            ):
+            if not self.region.contains(random_point):
+                continue
+            intersects_wall = Location.check_intersection_with_walls(
+                random_point.x, random_point.y, clearance, self.walls
+            )
+            if clearance == 0:
+                intersects_wall = any(
+                    random_point.intersects(wall.polygon) for wall in self.walls
+                )
+            if not intersects_wall:
                 return (random_point.x, random_point.y)
 
         msg = (
             f"Failed to find a random point within the room after {max_attempts} "
-            "attempts. Consider increasing max_attempts or checking room geometry."
+            f"attempts. Required wall clearance: {clearance}. "
+            "Consider increasing max_attempts or checking room geometry."
         )
         raise SimulationModeError(msg)
 

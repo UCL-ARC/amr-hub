@@ -99,6 +99,9 @@ class Simulation:
                 max_movement_attempts=self.agent_max_movement_attempts,
                 navigation_radii={agent.interaction_radius for agent in self.agents},
             )
+            if self.mode == SimulationMode.SPATIAL:
+                for agent in self.agents:
+                    self.spatial_engine.validate_initial_position(agent)
 
         self._agent_store = None
 

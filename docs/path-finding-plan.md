@@ -71,7 +71,9 @@ checks each complete proposed segment against the floor's room regions and
 physical wall polygons, including clearance. If every attempt is
 rejected, the agent stays in place and a warning is logged. Door openings remain
 traversable when they provide enough clearance; landing on a door boundary is
-also supported.
+also supported. CPU spatial simulations validate initial agent positions against
+the same floor-wide clearance checks. Random initial positions are sampled with
+at least the agent's interaction radius; invalid fixed positions are rejected.
 The mesh uses a conservative mitred wall buffer, so some narrowly feasible
 paths may be excluded. A clearance-safe start or target outside the mesh is
 connected to existing portals only where the complete connecting segment is

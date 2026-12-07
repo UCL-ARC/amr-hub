@@ -665,6 +665,12 @@ def test_room_get_random_point(simple_room: Room) -> None:
     random_point = simple_room.get_random_point()
 
 
+def test_random_point_reports_impossible_clearance(room_4x4: Room) -> None:
+    """Do not return an unsafe position if the requested clearance cannot fit."""
+    with pytest.raises(SimulationModeError, match="Required wall clearance: 3"):
+        room_4x4.get_random_point(max_attempts=10, clearance=3)
+
+
 def test_room_get_random_point_topology_error(
     test_building: Building,
     empty_doors: list[Door],

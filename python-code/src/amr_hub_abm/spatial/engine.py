@@ -103,6 +103,28 @@ class SpatialQuery:
 
         return None
 
+    def validate_initial_position(self, agent: Agent) -> None:
+        """Reject an initial position that cannot satisfy CPU movement checks."""
+        position = (agent.location.x, agent.location.y)
+        agent_label = f"{agent.agent_type.name} agent {agent.idx}"
+        if self.get_room(agent) is None:
+            msg = (
+                f"{agent_label} initial position {position} is not in a room "
+                f"on floor {agent.location.floor} in building "
+                f"{agent.location.building}."
+            )
+            raise SimulationModeError(msg)
+        regions, walls = self._movement_geometry(agent)
+        if not self._floor_segment_is_clear(
+            Point(position), regions, walls, agent.interaction_radius
+        ):
+            msg = (
+                f"{agent_label} initial position {position} on floor "
+                f"{agent.location.floor} in building {agent.location.building} "
+                f"does not meet wall clearance {agent.interaction_radius}."
+            )
+            raise SimulationModeError(msg)
+
     def _movement_geometry(
         self, agent: Agent
     ) -> tuple[shapely.Geometry, shapely.STRtree]:

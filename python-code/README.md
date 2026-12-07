@@ -127,6 +127,12 @@ and writes canonical metre geometry; see the
 than metres per second. `length_of_timestep_in_seconds` controls elapsed time
 per timestep but is not applied automatically to movement speed.
 
+For CPU spatial simulations, randomly generated initial agent positions use at
+least the configured `agent_interaction_radius` as wall clearance. Initial
+positions supplied by furniture or other inputs are checked against the floor's
+walls; an invalid position causes an explicit startup error rather than being
+silently moved.
+
 Legacy CSV input remains available during the migration period:
 
 ```yaml
