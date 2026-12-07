@@ -6,10 +6,12 @@ import shapely
 from shapely.geometry import LineString, Point
 
 from amr_hub_abm.agent.agent import Agent
+from amr_hub_abm.exceptions import SimulationModeError
 from amr_hub_abm.spatial.building import Building
 from amr_hub_abm.spatial.engine import SpatialQuery
 from amr_hub_abm.spatial.floor import Floor
 from amr_hub_abm.spatial.location import Location
+from amr_hub_abm.spatial.navigation import segment_is_clear
 from amr_hub_abm.spatial.room import Room
 from amr_hub_abm.spatial.wall import Wall
 from amr_hub_abm.task.task import Task, TaskProgress, TaskType
@@ -191,13 +193,13 @@ def test_l_shaped_room_triangulation_covers_only_the_room(l_shaped_room: Room) -
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="CPU movement does not yet navigate safely around a concave room (#271)",
-)
+@pytest.mark.parametrize("movement_speed", [0.1, 1.0])
+@pytest.mark.parametrize("stochasticity", [0.0, 0.05])
 def test_agent_navigates_l_shaped_room_without_crossing_walls(
-    l_shaped_room: Room, rng_generator: np.random.Generator
+    l_shaped_room: Room,
+    rng_generator: np.random.Generator,
+    stochasticity: float,
+    movement_speed: float,
 ) -> None:
     """Reach a task around a corner while every movement segment remains safe."""
     target = Location(x=3.25, y=0.75, floor=1, building="A")
@@ -210,8 +212,8 @@ def test_agent_navigates_l_shaped_room_without_crossing_walls(
         heading_rad=0.0,
         rng_generator=rng_generator,
         interaction_radius=0.11,
-        movement_speed=0.1,
-        stochasticity=0.0,
+        movement_speed=movement_speed,
+        stochasticity=stochasticity,
         tasks=[task],
     )
     floor = Floor(floor_number=1, rooms=[l_shaped_room])
@@ -240,3 +242,206 @@ def test_agent_navigates_l_shaped_room_without_crossing_walls(
 
     assert task.progress == TaskProgress.COMPLETED
     assert engine.is_target_reached(agent.location, target, agent.interaction_radius)
+
+
+def test_zero_clearance_still_rejects_physical_wall(l_shaped_room: Room) -> None:
+    """Zero extra clearance does not make the wall polygon traversable."""
+    assert not segment_is_clear(l_shaped_room, (0.75, 3.25), (1.45, 3.25), 0.0)
+
+
+def test_agent_navigates_around_room_hole(rng_generator: np.random.Generator) -> None:
+    """A closed interior wall is avoided rather than crossed."""
+    walls = [
+        Wall((0, 0), (5, 0)),
+        Wall((5, 0), (5, 5)),
+        Wall((5, 5), (0, 5)),
+        Wall((0, 5), (0, 0)),
+        Wall((1.5, 1.5), (3.5, 1.5)),
+        Wall((3.5, 1.5), (3.5, 3.5)),
+        Wall((3.5, 3.5), (1.5, 3.5)),
+        Wall((1.5, 3.5), (1.5, 1.5)),
+    ]
+    room = Room(
+        room_id=1,
+        name="Room with hole",
+        building="A",
+        floor=1,
+        walls=walls,
+        contents=[],
+        doors=[],
+        rng_generator=rng_generator,
+    )
+    target = Location(x=4.5, y=2.5, floor=1, building="A")
+    task = Task(
+        time_needed=1, time_due=1, location=target, task_type=TaskType.GOTO_LOCATION
+    )
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.5, y=2.5, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.05,
+        movement_speed=0.2,
+        stochasticity=0,
+        tasks=[task],
+    )
+    floor = Floor(floor_number=1, rooms=[room])
+    engine = SpatialQuery([Building(name="A", floors=[floor])])
+
+    for current_time in range(150):
+        before = (agent.location.x, agent.location.y)
+        agent.perform_task(current_time=current_time, engine=engine)
+        after = (agent.location.x, agent.location.y)
+        assert segment_is_clear(room, before, after, agent.interaction_radius)
+        if task.progress == TaskProgress.COMPLETED:
+            break
+
+    assert task.progress == TaskProgress.COMPLETED
+    assert engine.is_target_reached(agent.location, target, agent.interaction_radius)
+
+
+def test_clear_path_in_concave_room_does_not_build_navigation_mesh(
+    l_shaped_room: Room,
+    rng_generator: np.random.Generator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Direct movement avoids mesh construction when the whole path is safe."""
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.75, y=3.25, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.11,
+        movement_speed=0.1,
+        stochasticity=0,
+    )
+    floor = Floor(floor_number=1, rooms=[l_shaped_room])
+    engine = SpatialQuery([Building(name="A", floors=[floor])])
+
+    def fail_if_triangulated(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("A clear path must not construct a navigation mesh.")
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", fail_if_triangulated)
+    engine.head_to_point(agent, (0.75, 2.0))
+    engine.move_one_step(agent)
+    assert agent.location.x == pytest.approx(0.75)
+    assert agent.location.y == pytest.approx(3.15)
+
+
+def test_blocked_path_reuses_navigation_mesh(
+    l_shaped_room: Room,
+    rng_generator: np.random.Generator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated routing in the same room and clearance builds one mesh."""
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.75, y=3.25, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.11,
+    )
+    floor = Floor(floor_number=1, rooms=[l_shaped_room])
+    engine = SpatialQuery([Building(name="A", floors=[floor])])
+    triangulate = shapely.constrained_delaunay_triangles
+    calls = 0
+
+    def count_triangulation(geometry: object) -> object:
+        nonlocal calls
+        calls += 1
+        return triangulate(geometry)
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", count_triangulation)
+    engine.head_to_point(agent, (3.25, 0.75))
+    engine.head_to_point(agent, (3.25, 0.75))
+    assert calls == 1
+
+
+def test_rejected_nonconvex_room_steps_leave_agent_in_place(
+    l_shaped_room: Room,
+    rng_generator: np.random.Generator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unsafe proposals are never applied after all attempts are exhausted."""
+    start = Location(x=0.75, y=3.25, floor=1, building="A")
+    agent = Agent(
+        idx=1,
+        location=start,
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.11,
+        movement_speed=0.1,
+        stochasticity=0.5,
+    )
+    floor = Floor(floor_number=1, rooms=[l_shaped_room])
+    engine = SpatialQuery([Building(name="A", floors=[floor])])
+    engine.head_to_point(agent, (0.75, 2.0))
+    monkeypatch.setattr(
+        SpatialQuery, "propose_new_coordinates", lambda *_args: (1.5, 3.0)
+    )
+    engine.move_one_step(agent)
+    assert agent.location == start
+
+
+def test_unreachable_target_reports_navigation_error(
+    l_shaped_room: Room, rng_generator: np.random.Generator
+) -> None:
+    """A target inside wall clearance cannot produce a safe room route."""
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.75, y=3.25, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.11,
+    )
+    floor = Floor(floor_number=1, rooms=[l_shaped_room])
+    engine = SpatialQuery([Building(name="A", floors=[floor])])
+
+    with pytest.raises(SimulationModeError, match="outside the walkable area"):
+        engine.head_to_point(agent, (0.05, 2.0))
+
+
+def test_disconnected_walkable_areas_report_no_route(
+    rng_generator: np.random.Generator,
+) -> None:
+    """A passage narrower than the clearance does not connect the two sides."""
+    vertices = [
+        (0.0, 0.0),
+        (2.0, 0.0),
+        (2.0, 0.9),
+        (3.0, 0.9),
+        (3.0, 0.0),
+        (5.0, 0.0),
+        (5.0, 2.0),
+        (3.0, 2.0),
+        (3.0, 1.1),
+        (2.0, 1.1),
+        (2.0, 2.0),
+        (0.0, 2.0),
+    ]
+    walls = [
+        Wall(start, end)
+        for start, end in zip(vertices, [*vertices[1:], vertices[0]], strict=True)
+    ]
+    room = Room(
+        room_id=1,
+        name="Narrow passage",
+        building="A",
+        floor=1,
+        walls=walls,
+        contents=[],
+        doors=[],
+        rng_generator=rng_generator,
+    )
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.75, y=1.0, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.11,
+    )
+    floor = Floor(floor_number=1, rooms=[room])
+    engine = SpatialQuery([Building(name="A", floors=[floor])])
+
+    with pytest.raises(SimulationModeError, match="No clearance-safe route"):
+        engine.head_to_point(agent, (4.25, 1.0))

@@ -1,0 +1,112 @@
+"""Clearance-aware intra-room routes through a constrained triangle mesh."""
+
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import networkx as nx
+import shapely
+from shapely.geometry import LineString, Point
+
+from amr_hub_abm.exceptions import SimulationModeError
+
+if TYPE_CHECKING:
+    from shapely.geometry import Polygon
+
+    from amr_hub_abm.spatial.room import Room
+
+type Coordinates = tuple[float, float]
+
+
+def segment_is_clear(
+    room: Room, start: Coordinates, end: Coordinates, clearance: float
+) -> bool:
+    """Check that the entire segment stays in the room and clear of walls."""
+    if not room.walls:
+        msg = f"Room {room.name} has no walls defined."
+        raise SimulationModeError(msg)
+    segment = Point(start) if start == end else LineString([start, end])
+    return room.region.covers(segment) and all(
+        not segment.intersects(wall.polygon)
+        and segment.distance(wall.polygon) >= clearance - 1e-9
+        for wall in room.walls
+    )
+
+
+@dataclass
+class NavigationMesh:
+    """A graph of shared triangle-edge midpoints inside a walkable region."""
+
+    triangles: tuple[Polygon, ...]
+    portals: tuple[tuple[Coordinates, ...], ...]
+    graph: nx.Graph
+
+    @classmethod
+    def from_room(cls, room: Room, clearance: float) -> NavigationMesh:
+        """Triangulate the room after subtracting walls and their clearance."""
+        if not room.walls:
+            msg = f"Room {room.name} has no walls defined."
+            raise SimulationModeError(msg)
+
+        obstacles = shapely.union_all(
+            [
+                wall.polygon.buffer(clearance + 1e-8, join_style="mitre")
+                for wall in room.walls
+            ]
+        )
+        walkable = room.region.difference(obstacles)
+        if walkable.is_empty:
+            msg = f"Room {room.name} has no walkable area at clearance {clearance}."
+            raise SimulationModeError(msg)
+        triangles = tuple(shapely.constrained_delaunay_triangles(walkable).geoms)
+        portals: list[list[Coordinates]] = [[] for _ in triangles]
+        for i, j in itertools.combinations(range(len(triangles)), 2):
+            edge = triangles[i].boundary.intersection(triangles[j].boundary)
+            if edge.geom_type != "LineString" or edge.length == 0:
+                continue
+            midpoint = edge.interpolate(0.5, normalized=True)
+            portal = (midpoint.x, midpoint.y)
+            portals[i].append(portal)
+            portals[j].append(portal)
+
+        graph = nx.Graph()
+        for triangle_portals in portals:
+            graph.add_nodes_from(triangle_portals)
+            for start, end in itertools.combinations(triangle_portals, 2):
+                graph.add_edge(start, end, weight=math.dist(start, end))
+        return cls(triangles, tuple(tuple(p) for p in portals), graph)
+
+    def next_waypoint(
+        self, room: Room, start: Coordinates, target: Coordinates, clearance: float
+    ) -> Coordinates:
+        """Find the next portal on a route from start to target."""
+        graph = self.graph.copy()
+        for point in (start, target):
+            graph.add_node(point)
+            containing = [
+                i
+                for i, triangle in enumerate(self.triangles)
+                if triangle.covers(Point(point))
+            ]
+            if not containing:
+                msg = (
+                    f"Point {point} is outside the walkable area of room {room.name} "
+                    f"at clearance {clearance}."
+                )
+                raise SimulationModeError(msg)
+            for i in containing:
+                for portal in self.portals[i]:
+                    if segment_is_clear(room, point, portal, clearance):
+                        graph.add_edge(point, portal, weight=math.dist(point, portal))
+
+        try:
+            path = nx.shortest_path(graph, start, target, weight="weight")
+        except nx.NetworkXNoPath as exc:
+            msg = (
+                f"No clearance-safe route in room {room.name} from {start} to {target}."
+            )
+            raise SimulationModeError(msg) from exc
+        return path[1]

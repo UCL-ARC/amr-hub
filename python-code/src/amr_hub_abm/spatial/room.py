@@ -31,10 +31,10 @@ class Room:
 
     Non-convex spatial regions are decomposed into constrained Delaunay
     triangles. These cover the room region, not a wall-clearance-adjusted
-    walkable area, and are not yet used to route agents. Convex and
-    area-only rooms have no triangles. Triangulation requires GEOS 3.10 or
-    newer. If boundary reconstruction falls back to a convex hull, the
-    resulting approximation is treated as convex.
+    walkable area; CPU navigation builds a separate clearance-aware mesh
+    when needed. Convex and area-only rooms have no triangles. Triangulation
+    requires GEOS 3.10 or newer. If boundary reconstruction falls back to a
+    convex hull, the resulting approximation is treated as convex.
     """
 
     room_id: int

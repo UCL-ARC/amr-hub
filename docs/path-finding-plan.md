@@ -55,6 +55,17 @@ Plan the integration around the following requirements:
 - Treat artificial boundaries introduced by decomposition as navigation portals, not as door-access tasks. Crossing them must not generate inferred door events or incur door-service duration.
 - Retain the distinction between recorded events, inferred real-door crossings and geometric waypoints.
 
+For CPU movement where the agent and target are in the same non-convex room,
+the movement engine checks the complete direct segment against the room and
+physical walls first. If blocked, it constructs and caches a constrained
+triangulation of the room after subtracting wall thickness and the agent's
+interaction radius, then uses shared triangle-edge midpoints as navigation
+waypoints. Proposed movement segments are checked again before acceptance.
+The mesh uses a conservative mitred wall buffer, so some narrowly feasible
+paths may be excluded. A target outside the walkable area or a disconnected
+route raises a simulation error. This does not yet plan paths to a door in
+another room; GPU movement is unchanged.
+
 ## Validation
 
 Test same-room, direct, multi-room, disconnected and cross-floor journeys;

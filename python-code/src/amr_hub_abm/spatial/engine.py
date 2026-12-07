@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from amr_hub_abm.exceptions import SimulationModeError
 from amr_hub_abm.spatial.location import Location
+from amr_hub_abm.spatial.navigation import NavigationMesh, segment_is_clear
 
 if TYPE_CHECKING:
     from numpy.random import Generator
@@ -27,12 +28,13 @@ logger = logging.getLogger(__name__)
 class SpatialQuery:
     """CPU-based spatial resolver and movement engine."""
 
-    __slots__ = ("max_movement_attempts", "space")
+    __slots__ = ("_navigation_meshes", "max_movement_attempts", "space")
 
     def __init__(self, space: list[Building], max_movement_attempts: int = 5) -> None:
         """Init."""
         self.space = space
         self.max_movement_attempts = max_movement_attempts
+        self._navigation_meshes: dict[tuple[int, float], NavigationMesh] = {}
 
     # ------------------------------------------------------------------------------
     def get_room(
@@ -91,9 +93,26 @@ class SpatialQuery:
         agent.location = new_location
 
     def head_to_point(self, agent: Agent, point: tuple[float, float]) -> None:
-        """Set the agent's heading to face a specific point."""
-        delta_x = point[0] - agent.location.x
-        delta_y = point[1] - agent.location.y
+        """Head directly to a clear target, or via a safe intra-room waypoint."""
+        agent.navigation_waypoint = None
+        start = (agent.location.x, agent.location.y)
+        room = self.get_room(agent)
+        target_room = self.get_room(agent, coords=point)
+        if room is not None and room.triangles and room is target_room:
+            waypoint = point
+            if not segment_is_clear(room, start, point, agent.interaction_radius):
+                key = (id(room), agent.interaction_radius)
+                if key not in self._navigation_meshes:
+                    self._navigation_meshes[key] = NavigationMesh.from_room(
+                        room, agent.interaction_radius
+                    )
+                waypoint = self._navigation_meshes[key].next_waypoint(
+                    room, start, point, agent.interaction_radius
+                )
+            agent.navigation_waypoint = waypoint
+            point = waypoint
+        delta_x = point[0] - start[0]
+        delta_y = point[1] - start[1]
         agent.heading_rad = math.atan2(delta_y, delta_x) % (2 * math.pi)
 
     # ------------------------------------------------------------------------------
@@ -131,16 +150,36 @@ class SpatialQuery:
         attempts = (
             max_attempts if max_attempts is not None else self.max_movement_attempts
         )
-        new_x = agent.location.x
-        new_y = agent.location.y
+        start = (agent.location.x, agent.location.y)
+        new_x, new_y = start
+        waypoint = agent.navigation_waypoint
+        speed = agent.movement_speed
+        if waypoint is not None:
+            speed = min(speed, math.dist(start, waypoint))
+        current_room = self.get_room(agent) if waypoint is not None else None
+        if waypoint is not None and current_room is None:
+            msg = f"Agent {agent.idx} is outside its navigation room."
+            raise SimulationModeError(msg)
         for _attempt in range(1, attempts + 1):
             new_x, new_y = self.propose_new_coordinates(
-                (agent.location.x, agent.location.y),
+                start,
                 agent.heading_rad,
-                agent.movement_speed,
+                speed,
                 agent.stochasticity,
                 agent.rng_generator,
             )
+            if (
+                waypoint is not None
+                and agent.stochasticity == 0
+                and speed == math.dist(start, waypoint)
+            ):
+                new_x, new_y = waypoint
+            if current_room is not None:
+                if segment_is_clear(
+                    current_room, start, (new_x, new_y), agent.interaction_radius
+                ):
+                    return new_x, new_y
+                continue
             room = self.get_room(agent, coords=(new_x, new_y))
             if room is None:
                 continue
@@ -159,6 +198,13 @@ class SpatialQuery:
                 continue
             return new_x, new_y
 
+        if waypoint is not None:
+            logger.warning(
+                "Agent %s could not find a safe step after %s attempts.",
+                agent.idx,
+                attempts,
+            )
+            return start
         return new_x, new_y
 
     # ------------------------------------------------------------------------------
@@ -167,6 +213,7 @@ class SpatialQuery:
     def move_one_step(self, agent: Agent) -> None:
         """Move the agent one step in the direction of its heading."""
         new_x, new_y = self.try_move_one_step(agent)
+        agent.navigation_waypoint = None
         self.move_to_location(agent, replace(agent.location, x=new_x, y=new_y))
 
     def step_physics(self, agents: list[Any]) -> None:
