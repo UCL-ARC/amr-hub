@@ -26,7 +26,16 @@ logger = logging.getLogger(__name__)
 # --8<--- [start:Room]
 @dataclass
 class Room:
-    """Representation of a room in the AMR Hub ABM simulation."""
+    """
+    Representation of a room in the AMR Hub ABM simulation.
+
+    Non-convex spatial regions are decomposed into constrained Delaunay
+    triangles. These cover the room region, not a wall-clearance-adjusted
+    walkable area, and are not yet used to route agents. Convex and
+    area-only rooms have no triangles. Triangulation requires GEOS 3.10 or
+    newer. If boundary reconstruction falls back to a convex hull, the
+    resulting approximation is treated as convex.
+    """
 
     room_id: int
     name: str
@@ -39,6 +48,9 @@ class Room:
     area: float | None = field(default=None)
     region: shapely.geometry.Polygon = field(init=False)
     room_hash: str = field(init=False)
+    triangles: tuple[shapely.geometry.Polygon, ...] = field(
+        init=False, default_factory=tuple
+    )
 
     # --8<--- [end:Room] --->8----
 
@@ -86,6 +98,11 @@ class Room:
             self.region = shapely.geometry.Polygon()
             logger.warning(
                 "Room %s has no walls: region is set to an empty polygon.", self.name
+            )
+
+        if self.walls and not self.region.equals(self.region.convex_hull):
+            self.triangles = tuple(
+                shapely.constrained_delaunay_triangles(self.region).geoms
             )
 
         self.room_hash = (

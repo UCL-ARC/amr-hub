@@ -152,6 +152,39 @@ def test_complex_room_with_internal_walls(room_with_internal_walls: Room) -> Non
     assert not room_with_internal_walls.region.contains(point2)
 
 
+def test_triangulation_preserves_internal_hole(room_with_internal_walls: Room) -> None:
+    """Triangulation covers a non-convex room without filling its interior hole."""
+    room = room_with_internal_walls
+
+    assert room.triangles
+    assert all(room.region.covers(triangle) for triangle in room.triangles)
+    assert shapely.union_all(room.triangles).equals(room.region)
+    assert sum(triangle.area for triangle in room.triangles) == pytest.approx(
+        room.region.area
+    )
+
+
+def test_convex_room_has_no_triangulation(simple_room: Room) -> None:
+    """Convex rooms do not incur triangulation."""
+    assert not simple_room.triangles
+
+
+def test_area_only_room_has_no_triangulation() -> None:
+    """A topological room without physical geometry is not triangulated."""
+    room = Room(
+        room_id=1,
+        name="Area-only room",
+        building="Test Building",
+        floor=1,
+        area=10.0,
+        contents=[],
+        doors=[],
+        rng_generator=np.random.default_rng(42),
+    )
+
+    assert not room.triangles
+
+
 def test_invalid_room_no_walls_or_area(
     test_building: Building,
     empty_doors: list[Door],

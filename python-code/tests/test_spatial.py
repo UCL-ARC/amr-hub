@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+import shapely
 from shapely.geometry import LineString, Point
 
 from amr_hub_abm.agent.agent import Agent
@@ -172,6 +173,21 @@ def test_l_shaped_room_has_a_safe_route_around_the_corner(l_shaped_room: Room) -
     assert l_shaped_room.region.covers(example_route)
     assert all(
         example_route.distance(wall.polygon) >= 0.11 for wall in l_shaped_room.walls
+    )
+
+
+def test_l_shaped_room_triangulation_covers_only_the_room(l_shaped_room: Room) -> None:
+    """Constrained triangles cover the concave polygon without filling its notch."""
+    triangles = l_shaped_room.triangles
+
+    assert len(triangles) > 1
+    assert all(
+        len(triangle.exterior.coords) == 4 and l_shaped_room.region.covers(triangle)
+        for triangle in triangles
+    )
+    assert shapely.union_all(triangles).equals(l_shaped_room.region)
+    assert sum(triangle.area for triangle in triangles) == pytest.approx(
+        l_shaped_room.region.area
     )
 
 
