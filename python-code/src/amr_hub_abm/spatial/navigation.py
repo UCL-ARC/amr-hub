@@ -46,7 +46,7 @@ class NavigationMesh:
 
     @classmethod
     def from_room(cls, room: Room, clearance: float) -> NavigationMesh:
-        """Triangulate the room after subtracting walls and their clearance."""
+        """Triangulate the walkable area, which may be empty for this clearance."""
         if not room.walls:
             msg = f"Room {room.name} has no walls defined."
             raise SimulationModeError(msg)
@@ -59,8 +59,7 @@ class NavigationMesh:
         )
         walkable = room.region.difference(obstacles)
         if walkable.is_empty:
-            msg = f"Room {room.name} has no walkable area at clearance {clearance}."
-            raise SimulationModeError(msg)
+            return cls((), (), nx.Graph())
         triangles = tuple(shapely.constrained_delaunay_triangles(walkable).geoms)
         portals: list[list[Coordinates]] = [[] for _ in triangles]
         for i, j in itertools.combinations(range(len(triangles)), 2):
@@ -83,6 +82,9 @@ class NavigationMesh:
         self, room: Room, start: Coordinates, target: Coordinates, clearance: float
     ) -> Coordinates:
         """Find the next portal on a route from start to target."""
+        if not self.triangles:
+            msg = f"Room {room.name} has no walkable area at clearance {clearance}."
+            raise SimulationModeError(msg)
         graph = self.graph.copy()
         for point in (start, target):
             graph.add_node(point)

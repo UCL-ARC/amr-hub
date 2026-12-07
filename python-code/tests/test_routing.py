@@ -247,7 +247,6 @@ def test_journey_into_concave_room_records_detour_lateness() -> None:
         rng_generator=rng,
     )
     floor = Floor(floor_number=1, rooms=[source, destination])
-    engine = SpatialQuery([Building(name="A", floors=[floor])])
     target = Location(x=3.25, y=0.75, floor=1, building="A")
     task = Task(time_needed=1, time_due=60, location=target)
     agent = Agent(
@@ -259,6 +258,10 @@ def test_journey_into_concave_room_records_detour_lateness() -> None:
         stochasticity=0,
         interaction_radius=0.01,
         tasks=[task],
+    )
+    engine = SpatialQuery(
+        [Building(name="A", floors=[floor])],
+        navigation_radii=[agent.interaction_radius],
     )
     journey = plan_journey(agent, task, engine)
     assert journey is not None

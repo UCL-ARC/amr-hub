@@ -97,6 +97,7 @@ class Simulation:
             self.spatial_engine = SpatialQuery(
                 space=self.space,
                 max_movement_attempts=self.agent_max_movement_attempts,
+                navigation_radii={agent.interaction_radius for agent in self.agents},
             )
 
         self._agent_store = None

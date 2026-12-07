@@ -18,6 +18,8 @@ from amr_hub_abm.exceptions import SimulationModeError
 from amr_hub_abm.spatial.navigation import NavigationMesh, segment_is_clear
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from numpy.random import Generator
 
     from amr_hub_abm.agent.agent import Agent
@@ -38,14 +40,32 @@ class SpatialQuery:
         "space",
     )
 
-    def __init__(self, space: list[Building], max_movement_attempts: int = 5) -> None:
-        """Init."""
+    def __init__(
+        self,
+        space: list[Building],
+        max_movement_attempts: int = 5,
+        *,
+        navigation_radii: Iterable[float] = (),
+    ) -> None:
+        """Initialize the engine and prepare meshes for the supplied radii."""
         self.space = space
         self.max_movement_attempts = max_movement_attempts
         self._navigation_meshes: dict[tuple[int, float], NavigationMesh] = {}
         self._floor_geometry: dict[
             tuple[str, int], tuple[shapely.Geometry, shapely.STRtree]
         ] = {}
+        radii = set(navigation_radii)
+        if any(not math.isfinite(radius) or radius < 0 for radius in radii):
+            msg = "Navigation radii must be finite and non-negative."
+            raise SimulationModeError(msg)
+        for building in space:
+            for floor in building.floors:
+                for room in floor.rooms:
+                    if room.walls:
+                        for radius in radii:
+                            self._navigation_meshes[id(room), radius] = (
+                                NavigationMesh.from_room(room, radius)
+                            )
 
     # ------------------------------------------------------------------------------
     def get_room(
@@ -150,19 +170,36 @@ class SpatialQuery:
         start = (agent.location.x, agent.location.y)
         room = self.get_room(agent)
         target_room = self.get_room(agent, coords=point)
-        if room is not None and room.triangles and room is target_room:
-            waypoint = point
+        if room is not None and target_room is not None and room is target_room:
             if not segment_is_clear(room, start, point, agent.interaction_radius):
-                key = (id(room), agent.interaction_radius)
-                if key not in self._navigation_meshes:
-                    self._navigation_meshes[key] = NavigationMesh.from_room(
-                        room, agent.interaction_radius
+                distance = math.dist(start, point)
+                if 0 < agent.interaction_radius < distance and not segment_is_clear(
+                    room, point, point, agent.interaction_radius
+                ):
+                    fraction = agent.interaction_radius * (1 - 1e-9) / distance
+                    approach = (
+                        point[0] + (start[0] - point[0]) * fraction,
+                        point[1] + (start[1] - point[1]) * fraction,
                     )
-                waypoint = self._navigation_meshes[key].next_waypoint(
-                    room, start, point, agent.interaction_radius
-                )
-            agent.navigation_waypoint = waypoint
-            point = waypoint
+                    if segment_is_clear(
+                        room, approach, approach, agent.interaction_radius
+                    ):
+                        point = approach
+                if not segment_is_clear(room, start, point, agent.interaction_radius):
+                    key = (id(room), agent.interaction_radius)
+                    if key not in self._navigation_meshes:
+                        msg = (
+                            f"No navigation mesh prepared for room {room.name} at "
+                            f"clearance {agent.interaction_radius}. Supply the agent's "
+                            "radius when constructing SpatialQuery."
+                        )
+                        raise SimulationModeError(msg)
+                    point = self._navigation_meshes[key].next_waypoint(
+                        room, start, point, agent.interaction_radius
+                    )
+                agent.navigation_waypoint = point
+            elif room.triangles or math.dist(start, point) <= agent.movement_speed:
+                agent.navigation_waypoint = point
         delta_x = point[0] - start[0]
         delta_y = point[1] - start[1]
         agent.heading_rad = math.atan2(delta_y, delta_x) % (2 * math.pi)
@@ -203,7 +240,6 @@ class SpatialQuery:
             max_attempts if max_attempts is not None else self.max_movement_attempts
         )
         start = (agent.location.x, agent.location.y)
-        new_x, new_y = start
         waypoint = agent.navigation_waypoint
         speed = agent.movement_speed
         if waypoint is not None:

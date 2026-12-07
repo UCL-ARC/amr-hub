@@ -1,9 +1,11 @@
 """Test for the Simulation class in amr_hub_abm.simulation module."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
+import shapely
 
 from amr_hub_abm.agent.agent import Agent, AgentType, InfectionStatus
 from amr_hub_abm.agent.internal_state import InternalState, InternalStateConfig
@@ -119,6 +121,40 @@ def test_simulation_initialization(sample_simulation: Simulation) -> None:
     assert sample_simulation.space[0].name == "TestBuilding"
     assert len(sample_simulation.agents) == 1
     assert sample_simulation.agents[0].idx == 1
+
+
+def test_cpu_simulation_precomputes_meshes_for_agent_radii(
+    sample_building: Building,
+    sample_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prepare every room for each distinct agent radius before any steps."""
+    agents = [
+        sample_agent,
+        replace(sample_agent, idx=2, interaction_radius=0.05),
+        replace(sample_agent, idx=3, interaction_radius=0.05),
+    ]
+    triangulate = shapely.constrained_delaunay_triangles
+    calls = 0
+
+    def count_triangulation(geometry: object) -> object:
+        nonlocal calls
+        calls += 1
+        return triangulate(geometry)
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", count_triangulation)
+    simulation = Simulation(
+        name="TestSimulation",
+        description="A test simulation.",
+        total_simulation_time=10,
+        mode=SimulationMode.SPATIAL,
+        space=[sample_building],
+        agents=agents,
+        rng_generator=np.random.default_rng(42),
+    )
+    assert calls == 4
+    simulation.step()
+    assert calls == 4
 
 
 def test_simulation_step_advances_time(sample_simulation: Simulation) -> None:

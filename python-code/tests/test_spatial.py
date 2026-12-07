@@ -116,6 +116,31 @@ def test_retry_accepts_safe_step_after_wall_crossing(
     assert agent.location.x == pytest.approx(1.6)
 
 
+def test_target_near_wall_can_be_reached_within_interaction_radius(
+    rng_generator: np.random.Generator,
+) -> None:
+    """A safe approach need not reach a target inside wall clearance."""
+    engine = two_room_engine(rng_generator, doorway=False)
+    target = Location(x=0.15, y=1, floor=1, building="A")
+    task = Task(time_needed=1, time_due=1, location=target)
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.5, y=1, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.05,
+        interaction_radius=0.11,
+        stochasticity=0,
+        tasks=[task],
+    )
+    for current_time in range(20):
+        agent.perform_task(current_time, engine)
+        if task.progress == TaskProgress.COMPLETED:
+            break
+    assert task.progress == TaskProgress.COMPLETED
+    assert engine.is_target_reached(agent.location, target, agent.interaction_radius)
+
+
 @pytest.mark.parametrize("speed", [0.5, 1.0])
 def test_open_door_remains_traversable(
     rng_generator: np.random.Generator, speed: float
@@ -332,7 +357,10 @@ def test_agent_navigates_l_shaped_room_without_crossing_walls(
         tasks=[task],
     )
     floor = Floor(floor_number=1, rooms=[l_shaped_room])
-    engine = SpatialQuery(space=[Building(name="A", floors=[floor])])
+    engine = SpatialQuery(
+        space=[Building(name="A", floors=[floor])],
+        navigation_radii=[agent.interaction_radius],
+    )
     assert l_shaped_room.walls is not None
 
     for current_time in range(200):
@@ -401,7 +429,10 @@ def test_agent_navigates_around_room_hole(rng_generator: np.random.Generator) ->
         tasks=[task],
     )
     floor = Floor(floor_number=1, rooms=[room])
-    engine = SpatialQuery([Building(name="A", floors=[floor])])
+    engine = SpatialQuery(
+        [Building(name="A", floors=[floor])],
+        navigation_radii=[agent.interaction_radius],
+    )
 
     for current_time in range(150):
         before = (agent.location.x, agent.location.y)
@@ -411,6 +442,54 @@ def test_agent_navigates_around_room_hole(rng_generator: np.random.Generator) ->
         if task.progress == TaskProgress.COMPLETED:
             break
 
+    assert task.progress == TaskProgress.COMPLETED
+    assert engine.is_target_reached(agent.location, target, agent.interaction_radius)
+
+
+def test_agent_navigates_around_partition_in_convex_room(
+    rng_generator: np.random.Generator,
+) -> None:
+    """A convex room can still have a wall obstructing its direct path."""
+    room = Room(
+        room_id=1,
+        name="Partitioned room",
+        building="A",
+        floor=1,
+        walls=[
+            Wall((0, 0), (5, 0)),
+            Wall((5, 0), (5, 5)),
+            Wall((5, 5), (0, 5)),
+            Wall((0, 5), (0, 0)),
+            Wall((2.5, 1.5), (2.5, 3.5)),
+        ],
+        doors=[],
+        contents=[],
+        rng_generator=rng_generator,
+    )
+    target = Location(x=4, y=2.5, floor=1, building="A")
+    task = Task(time_needed=1, time_due=1, location=target)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1, y=2.5, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.2,
+        stochasticity=0,
+        interaction_radius=0.05,
+        tasks=[task],
+    )
+    engine = SpatialQuery(
+        [Building(name="A", floors=[Floor(floor_number=1, rooms=[room])])],
+        navigation_radii=[agent.interaction_radius],
+    )
+
+    for current_time in range(150):
+        before = (agent.location.x, agent.location.y)
+        agent.perform_task(current_time, engine)
+        after = (agent.location.x, agent.location.y)
+        assert segment_is_clear(room, before, after, agent.interaction_radius)
+        if task.progress == TaskProgress.COMPLETED:
+            break
     assert task.progress == TaskProgress.COMPLETED
     assert engine.is_target_reached(agent.location, target, agent.interaction_radius)
 
@@ -431,7 +510,10 @@ def test_clear_path_in_concave_room_does_not_build_navigation_mesh(
         stochasticity=0,
     )
     floor = Floor(floor_number=1, rooms=[l_shaped_room])
-    engine = SpatialQuery([Building(name="A", floors=[floor])])
+    engine = SpatialQuery(
+        [Building(name="A", floors=[floor])],
+        navigation_radii=[agent.interaction_radius],
+    )
 
     def fail_if_triangulated(*_args: object, **_kwargs: object) -> None:
         pytest.fail("A clear path must not construct a navigation mesh.")
@@ -443,12 +525,12 @@ def test_clear_path_in_concave_room_does_not_build_navigation_mesh(
     assert agent.location.y == pytest.approx(3.15)
 
 
-def test_blocked_path_reuses_navigation_mesh(
+def test_blocked_path_uses_precomputed_navigation_mesh(
     l_shaped_room: Room,
     rng_generator: np.random.Generator,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Repeated routing in the same room and clearance builds one mesh."""
+    """Build the mesh at engine initialization, not while routing."""
     agent = Agent(
         idx=1,
         location=Location(x=0.75, y=3.25, floor=1, building="A"),
@@ -457,7 +539,6 @@ def test_blocked_path_reuses_navigation_mesh(
         interaction_radius=0.11,
     )
     floor = Floor(floor_number=1, rooms=[l_shaped_room])
-    engine = SpatialQuery([Building(name="A", floors=[floor])])
     triangulate = shapely.constrained_delaunay_triangles
     calls = 0
 
@@ -467,9 +548,73 @@ def test_blocked_path_reuses_navigation_mesh(
         return triangulate(geometry)
 
     monkeypatch.setattr(shapely, "constrained_delaunay_triangles", count_triangulation)
+    engine = SpatialQuery(
+        [Building(name="A", floors=[floor])],
+        navigation_radii=[agent.interaction_radius],
+    )
+    assert calls == 1
     engine.head_to_point(agent, (3.25, 0.75))
     engine.head_to_point(agent, (3.25, 0.75))
     assert calls == 1
+
+
+def test_missing_precomputed_radius_is_reported(
+    l_shaped_room: Room, rng_generator: np.random.Generator
+) -> None:
+    """A new radius is not triangulated during movement."""
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.75, y=3.25, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.11,
+    )
+    floor = Floor(floor_number=1, rooms=[l_shaped_room])
+    engine = SpatialQuery([Building(name="A", floors=[floor])], navigation_radii=[0.05])
+
+    with pytest.raises(SimulationModeError, match="No navigation mesh prepared"):
+        engine.head_to_point(agent, (3.25, 0.75))
+
+
+@pytest.mark.parametrize("radius", [-0.1, float("nan"), float("inf")])
+def test_invalid_precomputed_radius_is_reported(radius: float) -> None:
+    """Reject radii that cannot describe safe wall clearance."""
+    with pytest.raises(SimulationModeError, match="finite and non-negative"):
+        SpatialQuery([], navigation_radii=[radius])
+
+
+def test_room_without_walkable_area_is_reported_when_needed(
+    rng_generator: np.random.Generator,
+) -> None:
+    """An unusable room does not prevent preparation for other rooms."""
+    room = Room(
+        room_id=1,
+        name="Narrow room",
+        building="A",
+        floor=1,
+        walls=[
+            Wall((0, 0), (0.2, 0)),
+            Wall((0.2, 0), (0.2, 1)),
+            Wall((0.2, 1), (0, 1)),
+            Wall((0, 1), (0, 0)),
+        ],
+        doors=[],
+        contents=[],
+        rng_generator=rng_generator,
+    )
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.1, y=0.3, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.1,
+    )
+    engine = SpatialQuery(
+        [Building(name="A", floors=[Floor(floor_number=1, rooms=[room])])],
+        navigation_radii=[agent.interaction_radius],
+    )
+    with pytest.raises(SimulationModeError, match="no walkable area"):
+        engine.head_to_point(agent, (0.1, 0.7))
 
 
 def test_rejected_nonconvex_room_steps_leave_agent_in_place(
@@ -489,7 +634,10 @@ def test_rejected_nonconvex_room_steps_leave_agent_in_place(
         stochasticity=0.5,
     )
     floor = Floor(floor_number=1, rooms=[l_shaped_room])
-    engine = SpatialQuery([Building(name="A", floors=[floor])])
+    engine = SpatialQuery(
+        [Building(name="A", floors=[floor])],
+        navigation_radii=[agent.interaction_radius],
+    )
     engine.head_to_point(agent, (0.75, 2.0))
     monkeypatch.setattr(
         SpatialQuery, "propose_new_coordinates", lambda *_args: (1.5, 3.0)
@@ -510,7 +658,10 @@ def test_unreachable_target_reports_navigation_error(
         interaction_radius=0.11,
     )
     floor = Floor(floor_number=1, rooms=[l_shaped_room])
-    engine = SpatialQuery([Building(name="A", floors=[floor])])
+    engine = SpatialQuery(
+        [Building(name="A", floors=[floor])],
+        navigation_radii=[agent.interaction_radius],
+    )
 
     with pytest.raises(SimulationModeError, match="outside the walkable area"):
         engine.head_to_point(agent, (0.05, 2.0))
@@ -556,7 +707,10 @@ def test_disconnected_walkable_areas_report_no_route(
         interaction_radius=0.11,
     )
     floor = Floor(floor_number=1, rooms=[room])
-    engine = SpatialQuery([Building(name="A", floors=[floor])])
+    engine = SpatialQuery(
+        [Building(name="A", floors=[floor])],
+        navigation_radii=[agent.interaction_radius],
+    )
 
     with pytest.raises(SimulationModeError, match="No clearance-safe route"):
         engine.head_to_point(agent, (4.25, 1.0))

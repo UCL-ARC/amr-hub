@@ -55,21 +55,30 @@ Plan the integration around the following requirements:
 - Treat artificial boundaries introduced by decomposition as navigation portals, not as door-access tasks. Crossing them must not generate inferred door events or incur door-service duration.
 - Retain the distinction between recorded events, inferred real-door crossings and geometric waypoints.
 
-For CPU movement where the agent and target are in the same non-convex room,
-the movement engine checks the complete direct segment against the room and
-physical walls first. If blocked, it constructs and caches a constrained
-triangulation of the room after subtracting wall thickness and the agent's
-interaction radius, then uses shared triangle-edge midpoints as navigation
-waypoints. CPU movement checks each complete proposed segment against the floor's room
-regions and physical wall polygons, including clearance. If every attempt is
+At CPU simulation startup, the engine constructs a clearance-aware navigation
+mesh for every spatial room and distinct agent interaction radius, by
+triangulating the room after subtracting physical walls and their clearance.
+This assumes static room geometry and agent radii; meshes must be prepared again
+if those change. Standalone `SpatialQuery` callers supply the radii using
+`navigation_radii`. This preparation trades startup time and memory for avoiding
+triangulation during movement.
+
+When an agent and target are in the same room, the movement engine checks the
+complete direct segment against the room and physical walls first. If blocked,
+it uses the prepared mesh and shared triangle-edge midpoints as navigation
+waypoints. This also handles internal partitions in convex rooms. CPU movement
+checks each complete proposed segment against the floor's room regions and
+physical wall polygons, including clearance. If every attempt is
 rejected, the agent stays in place and a warning is logged. Door openings remain
 traversable when they provide enough clearance; landing on a door boundary is
 also supported.
 The mesh uses a conservative mitred wall buffer, so some narrowly feasible
-paths may be excluded. A target outside the walkable area or a disconnected
-route raises a simulation error. A final leg after a door crossing can use
-intra-room navigation, but a blocked approach to a door in another room is not
-yet routed around obstacles and can stall safely. GPU movement is unchanged.
+paths may be excluded. For a target outside the walkable area, the engine can
+sometimes select a safe approach within the interaction radius; otherwise it
+raises a simulation error, as does a disconnected route. A final leg after a
+door crossing can use intra-room navigation, but a blocked approach to a door in
+another room is not yet routed around obstacles and can stall safely. GPU
+movement is unchanged.
 
 ## Validation
 
