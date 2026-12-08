@@ -14,6 +14,7 @@ from amr_hub_abm.spatial.building import Building
 from amr_hub_abm.spatial.door import Door
 from amr_hub_abm.spatial.furniture import Content
 from amr_hub_abm.spatial.location import Location
+from amr_hub_abm.spatial.navigation import NavigationMesh, segment_is_clear
 from amr_hub_abm.spatial.room import Room
 from amr_hub_abm.spatial.wall import Wall
 
@@ -150,6 +151,99 @@ def test_complex_room_with_internal_walls(room_with_internal_walls: Room) -> Non
     assert room_with_internal_walls is not None
     assert room_with_internal_walls.region.contains(point1)
     assert not room_with_internal_walls.region.contains(point2)
+
+
+def test_triangulation_preserves_internal_hole(room_with_internal_walls: Room) -> None:
+    """Triangulation covers a non-convex room without filling its interior hole."""
+    room = room_with_internal_walls
+
+    assert room.triangles
+    assert all(room.region.covers(triangle) for triangle in room.triangles)
+    assert shapely.union_all(room.triangles).equals(room.region)
+    assert sum(triangle.area for triangle in room.triangles) == pytest.approx(
+        room.region.area
+    )
+
+
+def test_nonconvex_room_requires_supported_geos(
+    room_with_internal_walls: Room,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Report the installed GEOS version before room triangulation."""
+    monkeypatch.setattr(shapely, "geos_version", (3, 9, 4))
+
+    with pytest.raises(
+        SimulationModeError, match=r"GEOS 3\.10 or newer; found 3\.9\.4"
+    ):
+        Room(
+            room_id=1,
+            name="Room with Internal Walls",
+            building="Test Building",
+            floor=1,
+            walls=room_with_internal_walls.walls,
+            doors=[],
+            contents=[],
+            rng_generator=np.random.default_rng(42),
+        )
+
+
+def test_navigation_mesh_requires_supported_geos(
+    simple_room: Room, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report the installed GEOS version before navigation triangulation."""
+    monkeypatch.setattr(shapely, "geos_version", (3, 9, 4))
+
+    with pytest.raises(
+        SimulationModeError, match=r"GEOS 3\.10 or newer; found 3\.9\.4"
+    ):
+        NavigationMesh.from_room(simple_room, 0.01)
+
+
+def test_navigation_mesh_accepts_geos_310(
+    simple_room: Room, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GEOS 3.10 is the minimum supported triangulation version."""
+    monkeypatch.setattr(shapely, "geos_version", (3, 10, 0))
+    assert NavigationMesh.from_room(simple_room, 0.01).triangles
+
+
+def test_convex_room_has_no_triangulation(simple_room: Room) -> None:
+    """Convex rooms do not incur triangulation."""
+    assert not simple_room.triangles
+
+
+def test_area_only_room_has_no_triangulation() -> None:
+    """A topological room without physical geometry is not triangulated."""
+    room = Room(
+        room_id=1,
+        name="Area-only room",
+        building="Test Building",
+        floor=1,
+        area=10.0,
+        contents=[],
+        doors=[],
+        rng_generator=np.random.default_rng(42),
+    )
+
+    assert not room.triangles
+
+
+def test_area_only_room_rejects_spatial_navigation() -> None:
+    """Topological rooms cannot supply the physical walls needed for navigation."""
+    room = Room(
+        room_id=1,
+        name="Area-only room",
+        building="Test Building",
+        floor=1,
+        area=10.0,
+        contents=[],
+        doors=[],
+        rng_generator=np.random.default_rng(42),
+    )
+    with pytest.raises(SimulationModeError, match="has no walls defined"):
+        segment_is_clear(room, (1, 1), (2, 2), 0.1)
+    with pytest.raises(SimulationModeError, match="has no walls defined"):
+        NavigationMesh.from_room(room, 0.1)
 
 
 def test_invalid_room_no_walls_or_area(
@@ -587,6 +681,33 @@ def test_room_get_random_point(simple_room: Room) -> None:
     random_point = simple_room.get_random_point()
     assert simple_room.contains_point(random_point) is True
     random_point = simple_room.get_random_point()
+
+
+def test_random_point_reports_impossible_clearance(room_4x4: Room) -> None:
+    """Do not return an unsafe position if the requested clearance cannot fit."""
+    with pytest.raises(SimulationModeError, match="Required wall clearance: 3"):
+        room_4x4.get_random_point(max_attempts=10, clearance=3)
+
+
+@pytest.mark.parametrize("clearance", [-0.1, float("nan"), float("inf")])
+def test_random_point_rejects_invalid_clearance(
+    room_4x4: Room, clearance: float
+) -> None:
+    """Invalid clearances cannot produce a safely placed agent."""
+    with pytest.raises(SimulationModeError, match="finite and non-negative"):
+        room_4x4.get_random_point(clearance=clearance)
+
+
+def test_zero_clearance_random_point_still_rejects_wall_intersection(
+    room_4x4: Room,
+) -> None:
+    """A zero-radius agent may approach a wall but may not spawn inside it."""
+    room_4x4.rng_generator = np.random.default_rng(34)
+    point = room_4x4.get_random_point(max_attempts=2, clearance=0)
+
+    assert point == pytest.approx((0.9709695504, 2.6042451914))
+    assert room_4x4.walls is not None
+    assert all(not shapely.Point(point).intersects(w.polygon) for w in room_4x4.walls)
 
 
 def test_room_get_random_point_topology_error(

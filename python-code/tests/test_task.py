@@ -308,7 +308,7 @@ def test_tick_moving(
         rng_generator=np.random.default_rng(42),
     )
 
-    sample_engine.space[0].floors[0].rooms.append(room)  # type: ignore # noqa: PGH003
+    sample_engine.space[0].floors.append(Floor(floor_number=1, rooms=[room]))
 
     old_location = Location(building="A", floor=1, x=2.0, y=2.0)
     sample_agent.location = old_location
@@ -327,7 +327,8 @@ def test_tick_not_started(
 
     assert "no location set." in str(excinfo.value)
 
-    task.location = Location(building="A", floor=1, x=3.0, y=3.0)
+    sample_agent.location = Location(building="A", floor=0, x=1.0, y=1.0)
+    task.location = Location(building="A", floor=0, x=3.0, y=3.0)
     task._tick_not_started(0, sample_agent, sample_engine)  # noqa: SLF001
 
 

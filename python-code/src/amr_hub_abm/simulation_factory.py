@@ -107,6 +107,7 @@ def create_simulation(
         agent_kinematics=agent_kinematics,
         task_durations=task_durations,
         internal_state_config=internal_state_config,
+        use_gpu=use_gpu,
     )
 
     for agent in agents:
@@ -152,7 +153,9 @@ def parse_location_string(location_str: str) -> tuple[str, int, str]:
     return building_part, int(floor), room
 
 
-def get_random_location(room: Room, building: str, floor: int) -> Location:
+def get_random_location(
+    room: Room, building: str, floor: int, *, clearance: float = 0.1
+) -> Location:
     """
     Get a random location within a room.
 
@@ -164,6 +167,8 @@ def get_random_location(room: Room, building: str, floor: int) -> Location:
         The name of the building the room is in.
     floor : int
         The floor number the room is on.
+    clearance : float, optional
+        Minimum distance from physical walls in metres.
 
     Returns
     -------
@@ -171,7 +176,7 @@ def get_random_location(room: Room, building: str, floor: int) -> Location:
         A Location instance with random coordinates within the room.
 
     """
-    point = room.get_random_point()
+    point = room.get_random_point(clearance=clearance)
     return Location(
         building=building,
         floor=floor,
@@ -188,6 +193,8 @@ def update_patient(  # noqa: PLR0913
     rng_generator: np.random.Generator,
     agent_kinematics: AgentKinematicsConfig,
     internal_state_config: InternalStateConfig,
+    *,
+    spawn_clearance: float | None = None,
 ) -> None:
     """
     Update patient information from data.
@@ -207,6 +214,9 @@ def update_patient(  # noqa: PLR0913
     agent_kinematics : AgentKinematicsConfig
         Agent kinematics parameters (speed, stochasticity, interaction radius)
         read from the simulation config file.
+    spawn_clearance : float, optional
+        Minimum wall clearance for a randomly placed agent. Defaults to the
+        greater of 0.1 metres and the agent's interaction radius.
 
     """
     building, floor, room = space_tuple
@@ -223,7 +233,16 @@ def update_patient(  # noqa: PLR0913
             )
             msg += " Selecting random location in room instead."
             logger.error(msg)
-            location = get_random_location(room, building, floor)
+            location = get_random_location(
+                room,
+                building,
+                floor,
+                clearance=(
+                    max(0.1, agent_kinematics.interaction_radius)
+                    if spawn_clearance is None
+                    else spawn_clearance
+                ),
+            )
         else:
             bed = available_beds[0]
             bed.occupier_id = (patient_id, AgentType.PATIENT)
@@ -256,6 +275,8 @@ def update_hcw(  # noqa: PLR0913
     task_durations: TaskDurationConfig,
     internal_state_config: InternalStateConfig,
     additional_info: dict | None = None,
+    *,
+    spawn_clearance: float | None = None,
 ) -> None:
     """
     Update healthcare worker information from data.
@@ -279,6 +300,9 @@ def update_hcw(  # noqa: PLR0913
         read from the simulation config file.
     additional_info : dict | None, optional
         Additional information related to the event, by default None.
+    spawn_clearance : float, optional
+        Minimum wall clearance for a randomly placed agent. Defaults to the
+        greater of 0.1 metres and the agent's interaction radius.
 
     """
     building, floor, room = space_tuple
@@ -300,7 +324,16 @@ def update_hcw(  # noqa: PLR0913
             msg = f"No available chairs found in room {room.name} for HCW {hcw_id}."
             msg += " Selecting random location in room instead."
             logger.error(msg)
-            hcw_location = get_random_location(room, building, floor)
+            hcw_location = get_random_location(
+                room,
+                building,
+                floor,
+                clearance=(
+                    max(0.1, agent_kinematics.interaction_radius)
+                    if spawn_clearance is None
+                    else spawn_clearance
+                ),
+            )
         else:
             chair = available_chairs[0]
             chair.occupier_id = (hcw_id, AgentType.HEALTHCARE_WORKER)
@@ -345,6 +378,8 @@ def parse_location_timeseries(  # noqa: PLR0913, PLR0915, PLR0912
     agent_kinematics: AgentKinematicsConfig,
     task_durations: TaskDurationConfig,
     internal_state_config: InternalStateConfig | None = None,
+    *,
+    use_gpu: bool = False,
 ) -> list[Agent]:
     """
     Parse validated location-event data for agents.
@@ -366,6 +401,8 @@ def parse_location_timeseries(  # noqa: PLR0913, PLR0915, PLR0912
     agent_kinematics : AgentKinematicsConfig
         Agent kinematics parameters (speed, stochasticity, interaction radius)
         read from the simulation config file.
+    use_gpu : bool, optional
+        Preserve GPU random-placement clearance when GPU movement is used.
 
     Returns
     -------
@@ -375,6 +412,7 @@ def parse_location_timeseries(  # noqa: PLR0913, PLR0915, PLR0912
     """
     hcw_dict: dict[int, Agent] = {}
     patient_dict: dict[int, Agent] = {}
+    spawn_clearance = 0.1 if use_gpu else max(0.1, agent_kinematics.interaction_radius)
     if internal_state_config is None:
         internal_state_config = InternalStateConfig(
             hcw_initial_fatigue=0.0,
@@ -429,6 +467,7 @@ def parse_location_timeseries(  # noqa: PLR0913, PLR0915, PLR0912
                 rng_generator=rng_generator,
                 agent_kinematics=agent_kinematics,
                 internal_state_config=internal_state_config,
+                spawn_clearance=spawn_clearance,
             )
             patient = patient_dict[patient_id]
 
@@ -542,6 +581,7 @@ def parse_location_timeseries(  # noqa: PLR0913, PLR0915, PLR0912
             agent_kinematics=agent_kinematics,
             task_durations=task_durations,
             internal_state_config=internal_state_config,
+            spawn_clearance=spawn_clearance,
         )
 
     return list(hcw_dict.values()) + list(patient_dict.values())

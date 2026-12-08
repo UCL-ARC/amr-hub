@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -12,6 +13,7 @@ import shapely.ops
 
 from amr_hub_abm.exceptions import InvalidRoomError, SimulationModeError
 from amr_hub_abm.spatial.location import Location
+from amr_hub_abm.spatial.navigation import triangulate_region
 
 if TYPE_CHECKING:
     from numpy.random import Generator
@@ -26,7 +28,16 @@ logger = logging.getLogger(__name__)
 # --8<--- [start:Room]
 @dataclass
 class Room:
-    """Representation of a room in the AMR Hub ABM simulation."""
+    """
+    Representation of a room in the AMR Hub ABM simulation.
+
+    Non-convex spatial regions are decomposed into constrained Delaunay
+    triangles. These cover the room region, not a wall-clearance-adjusted
+    walkable area; CPU navigation builds separate clearance-aware meshes at
+    startup. Convex and area-only rooms have no triangles. Triangulation
+    requires GEOS 3.10 or newer. If boundary reconstruction falls back to a
+    convex hull, the resulting approximation is treated as convex.
+    """
 
     room_id: int
     name: str
@@ -39,6 +50,9 @@ class Room:
     area: float | None = field(default=None)
     region: shapely.geometry.Polygon = field(init=False)
     room_hash: str = field(init=False)
+    triangles: tuple[shapely.geometry.Polygon, ...] = field(
+        init=False, default_factory=tuple
+    )
 
     # --8<--- [end:Room] --->8----
 
@@ -87,6 +101,9 @@ class Room:
             logger.warning(
                 "Room %s has no walls: region is set to an empty polygon.", self.name
             )
+
+        if self.walls and not self.region.equals(self.region.convex_hull):
+            self.triangles = triangulate_region(self.region)
 
         self.room_hash = (
             self.create_polygon_hash() if self.walls else self.create_name_hash()
@@ -162,10 +179,30 @@ class Room:
 
         return self.region.contains(shapely.geometry.Point(point))
 
-    def get_random_point(self, max_attempts: int = 1000) -> tuple[float, float]:
-        """Get a random point within the room."""
+    def get_random_point(
+        self, max_attempts: int = 1000, *, clearance: float = 0.1
+    ) -> tuple[float, float]:
+        """
+        Get a random point within the room with the required wall clearance.
+
+        Parameters
+        ----------
+        max_attempts : int
+            Maximum number of candidate points to sample.
+        clearance : float
+            Minimum distance from physical wall polygons in metres.
+
+        Returns
+        -------
+        tuple[float, float]
+            A clearance-safe point inside the room.
+
+        """
         if not self.walls:
             msg = "Cannot get random point without walls."
+            raise SimulationModeError(msg)
+        if not math.isfinite(clearance) or clearance < 0:
+            msg = "Random point clearance must be finite and non-negative."
             raise SimulationModeError(msg)
 
         minx, miny, maxx, maxy = self.region.bounds
@@ -175,16 +212,22 @@ class Room:
                 self.rng_generator.uniform(minx, maxx),
                 self.rng_generator.uniform(miny, maxy),
             )
-            if self.region.contains(
-                random_point
-            ) and not Location.check_intersection_with_walls(
-                random_point.x, random_point.y, 0.1, self.walls
-            ):
+            if not self.region.contains(random_point):
+                continue
+            intersects_wall = Location.check_intersection_with_walls(
+                random_point.x, random_point.y, clearance, self.walls
+            )
+            if clearance == 0:
+                intersects_wall = any(
+                    random_point.intersects(wall.polygon) for wall in self.walls
+                )
+            if not intersects_wall:
                 return (random_point.x, random_point.y)
 
         msg = (
             f"Failed to find a random point within the room after {max_attempts} "
-            "attempts. Consider increasing max_attempts or checking room geometry."
+            f"attempts. Required wall clearance: {clearance}. "
+            "Consider increasing max_attempts or checking room geometry."
         )
         raise SimulationModeError(msg)
 

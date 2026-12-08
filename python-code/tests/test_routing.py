@@ -7,7 +7,9 @@ from typing import cast
 import numpy as np
 import pandas as pd
 import pytest
+import shapely
 import warp as wp
+from shapely.geometry import LineString, Point
 
 from amr_hub_abm.agent.agent import Agent, AgentType
 from amr_hub_abm.agent.kinematics import AgentKinematicsConfig, MovementStrategy
@@ -87,8 +89,8 @@ def corridor() -> tuple[Agent, Task, SpatialQuery]:
         Door(
             door_id=i,
             connecting_rooms=(10 * i, 10 * (i + 1)),
-            start=(float(i), 0.4),
-            end=(float(i), 0.6),
+            start=(float(i), 0.2),
+            end=(float(i), 0.8),
             is_open=True,
             access_control=(True, True),
         )
@@ -99,7 +101,7 @@ def corridor() -> tuple[Agent, Task, SpatialQuery]:
         walls = [Wall((i, 0), (i + 1, 0)), Wall((i, 1), (i + 1, 1))]
         for x in (i, i + 1):
             if x in (1, 2):
-                walls.extend([Wall((x, 0), (x, 0.4)), Wall((x, 0.6), (x, 1))])
+                walls.extend([Wall((x, 0), (x, 0.2)), Wall((x, 0.8), (x, 1))])
             else:
                 walls.append(Wall((x, 0), (x, 1)))
         rooms.append(
@@ -177,7 +179,16 @@ def test_wait_then_cross_in_order(corridor: tuple[Agent, Task, SpatialQuery]) ->
     assert len(agent.tasks) == 1
     rooms = []
     for time in range(journey.departure, 120):
+        before = (agent.location.x, agent.location.y)
         agent.perform_task(time, engine)
+        after = (agent.location.x, agent.location.y)
+        segment = Point(before) if before == after else LineString([before, after])
+        assert all(
+            not segment.intersects(wall.polygon)
+            and segment.distance(wall.polygon) >= agent.interaction_radius - 1e-9
+            for room in engine.space[0].floors[0].rooms
+            for wall in room.walls or []
+        )
         room = engine.get_room(agent)
         assert room is not None
         rooms.append(room.room_id)
@@ -189,6 +200,131 @@ def test_wait_then_cross_in_order(corridor: tuple[Agent, Task, SpatialQuery]) ->
     assert agent.tasks[-1] is task
     assert [t.time_due for t in agent.tasks] == sorted(t.time_due for t in agent.tasks)
     assert task.lateness_steps == 0
+
+
+@pytest.mark.parametrize(
+    ("reverse", "recorded"), [(False, False), (True, False), (True, True)]
+)
+@pytest.mark.parametrize("stochasticity", [0.0, 0.05])
+def test_journey_with_concave_room_records_detour_lateness(
+    stochasticity: float,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    reverse: bool,
+    recorded: bool,
+) -> None:
+    """Safely approach inferred and recorded doors and complete detoured journeys."""
+    rng = np.random.default_rng(42)
+    door = Door(
+        door_id=1,
+        connecting_rooms=(1, 2),
+        start=(0, 2.8),
+        end=(0, 3.2),
+        is_open=True,
+        access_control=(True, True),
+    )
+    source = Room(
+        room_id=1,
+        name="Source",
+        building="A",
+        floor=1,
+        walls=[
+            Wall((-2, 2.5), (0, 2.5)),
+            Wall((0, 2.5), (0, 2.8)),
+            Wall((0, 3.2), (0, 3.5)),
+            Wall((0, 3.5), (-2, 3.5)),
+            Wall((-2, 3.5), (-2, 2.5)),
+        ],
+        doors=[door],
+        contents=[],
+        rng_generator=rng,
+    )
+    destination = Room(
+        room_id=2,
+        name="Concave destination",
+        building="A",
+        floor=1,
+        walls=[
+            Wall((0, 0), (4, 0)),
+            Wall((4, 0), (4, 1.5)),
+            Wall((4, 1.5), (1.5, 1.5)),
+            Wall((1.5, 1.5), (1.5, 4)),
+            Wall((1.5, 4), (0, 4)),
+            Wall((0, 4), (0, 3.2)),
+            Wall((0, 2.8), (0, 0)),
+        ],
+        doors=[door],
+        contents=[],
+        rng_generator=rng,
+    )
+    floor = Floor(floor_number=1, rooms=[source, destination])
+    target = (
+        Location(x=-1, y=3, floor=1, building="A")
+        if reverse
+        else Location(x=3.25, y=0.75, floor=1, building="A")
+    )
+    task = (
+        TaskDoorAccess(
+            time_needed=2,
+            time_due=60,
+            door=door,
+            building="A",
+            floor=1,
+            destination_room=1,
+        )
+        if recorded
+        else Task(time_needed=1, time_due=60, location=target)
+    )
+    agent = Agent(
+        idx=1,
+        location=(
+            Location(x=3.25, y=0.75, floor=1, building="A")
+            if reverse
+            else Location(x=-1, y=3, floor=1, building="A")
+        ),
+        heading_rad=0,
+        rng_generator=rng,
+        movement_speed=0.2,
+        stochasticity=stochasticity,
+        interaction_radius=0.01,
+        tasks=[task],
+    )
+    engine = SpatialQuery(
+        [Building(name="A", floors=[floor])],
+        navigation_radii=[agent.interaction_radius],
+    )
+
+    def fail_if_triangulated(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Door movement must use precomputed navigation meshes.")
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", fail_if_triangulated)
+    journey = plan_journey(agent, task, engine)
+    assert (journey is None) == recorded
+    for current_time in range(150):
+        before = (agent.location.x, agent.location.y)
+        agent.perform_task(current_time, engine)
+        after = (agent.location.x, agent.location.y)
+        segment = Point(before) if before == after else LineString([before, after])
+        assert all(
+            not segment.intersects(wall.polygon)
+            and segment.distance(wall.polygon) >= agent.interaction_radius - 1e-9
+            for room in (source, destination)
+            for wall in room.walls or []
+        )
+        if task.progress == TaskProgress.COMPLETED:
+            break
+
+    assert task.progress == TaskProgress.COMPLETED
+    assert task.lateness_steps > 0
+    assert task.time_due == 60
+    door_tasks = [item for item in agent.tasks if isinstance(item, TaskDoorAccess)]
+    assert len(door_tasks) == 1
+    assert door_tasks[0].inferred is not recorded
+    assert door_tasks[0].time_started is not None
+    assert door_tasks[0].time_completed is not None
+    assert door_tasks[0].time_completed - door_tasks[0].time_started == (
+        task.time_needed if recorded else agent.routing_door_duration
+    )
 
 
 def test_late_departure(corridor: tuple[Agent, Task, SpatialQuery]) -> None:

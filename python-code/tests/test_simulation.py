@@ -1,13 +1,15 @@
 """Test for the Simulation class in amr_hub_abm.simulation module."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
+import shapely
 
 from amr_hub_abm.agent.agent import Agent, AgentType, InfectionStatus
 from amr_hub_abm.agent.internal_state import InternalState, InternalStateConfig
-from amr_hub_abm.exceptions import TimeError
+from amr_hub_abm.exceptions import SimulationModeError, TimeError
 from amr_hub_abm.simulation import Simulation, SimulationMode
 from amr_hub_abm.spatial.building import Building
 from amr_hub_abm.spatial.door import Door
@@ -119,6 +121,117 @@ def test_simulation_initialization(sample_simulation: Simulation) -> None:
     assert sample_simulation.space[0].name == "TestBuilding"
     assert len(sample_simulation.agents) == 1
     assert sample_simulation.agents[0].idx == 1
+
+
+@pytest.mark.parametrize(
+    ("position", "radius"),
+    [((0.25, 0.5), 0.2), ((-1.0, 0.5), 0.01), ((4.8, 1.5), 0.11)],
+)
+def test_cpu_simulation_rejects_unsafe_initial_position(
+    sample_building: Building,
+    sample_agent: Agent,
+    position: tuple[float, float],
+    radius: float,
+) -> None:
+    """CPU agents must start in a room with their required wall clearance."""
+    sample_agent.location = Location(
+        x=position[0], y=position[1], floor=0, building="TestBuilding"
+    )
+    sample_agent.interaction_radius = radius
+    with pytest.raises(SimulationModeError, match="initial position"):
+        Simulation(
+            name="TestSimulation",
+            description="A test simulation.",
+            mode=SimulationMode.SPATIAL,
+            space=[sample_building],
+            agents=[sample_agent],
+            total_simulation_time=10,
+            rng_generator=np.random.default_rng(42),
+        )
+
+
+def test_cpu_simulation_accepts_clear_door_boundary_position(
+    sample_building: Building,
+    sample_agent: Agent,
+) -> None:
+    """A safe point on a shared door boundary remains a valid initial position."""
+    room = sample_building.floors[0].rooms[1]
+    assert room.walls is not None
+    room.walls[-1] = Wall((5.0, 0.0), (5.0, 1.0))
+    sample_agent.location = Location(x=5.0, y=1.5, floor=0, building="TestBuilding")
+    simulation = Simulation(
+        name="TestSimulation",
+        description="A test simulation.",
+        mode=SimulationMode.SPATIAL,
+        space=[sample_building],
+        agents=[sample_agent],
+        total_simulation_time=10,
+        rng_generator=np.random.default_rng(42),
+    )
+    assert simulation.spatial_engine.get_room(sample_agent) is not None
+
+
+@pytest.mark.parametrize(
+    ("mode", "use_gpu"),
+    [(SimulationMode.TOPOLOGICAL, False), (SimulationMode.SPATIAL, True)],
+)
+def test_non_cpu_spatial_simulations_keep_existing_spawn_behavior(
+    sample_building: Building,
+    sample_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: SimulationMode,
+    *,
+    use_gpu: bool,
+) -> None:
+    """New CPU spatial validation does not apply to other simulation modes."""
+    monkeypatch.setattr("amr_hub_abm.simulation.GPUSpatialQuery", lambda **_: object())
+    sample_agent.location = Location(x=-1, y=0.5, floor=0, building="TestBuilding")
+    simulation = Simulation(
+        name="TestSimulation",
+        description="A test simulation.",
+        mode=mode,
+        space=[sample_building],
+        agents=[sample_agent],
+        total_simulation_time=10,
+        rng_generator=np.random.default_rng(42),
+        use_gpu=use_gpu,
+    )
+    assert simulation.agents[0].location == sample_agent.location
+
+
+def test_cpu_simulation_precomputes_meshes_for_agent_radii(
+    sample_building: Building,
+    sample_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prepare every room for each distinct agent radius before any steps."""
+    agents = [
+        sample_agent,
+        replace(sample_agent, idx=2, interaction_radius=0.05),
+        replace(sample_agent, idx=3, interaction_radius=0.05),
+    ]
+    triangulate = shapely.constrained_delaunay_triangles
+    calls = 0
+
+    def count_triangulation(geometry: object) -> object:
+        nonlocal calls
+        calls += 1
+        return triangulate(geometry)
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", count_triangulation)
+    simulation = Simulation(
+        name="TestSimulation",
+        description="A test simulation.",
+        total_simulation_time=10,
+        mode=SimulationMode.SPATIAL,
+        space=[sample_building],
+        agents=agents,
+        rng_generator=np.random.default_rng(42),
+    )
+    assert calls == 4
+    calls_before_step = calls
+    simulation.step()
+    assert calls == calls_before_step
 
 
 def test_simulation_step_advances_time(sample_simulation: Simulation) -> None:

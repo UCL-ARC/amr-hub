@@ -34,7 +34,7 @@ from amr_hub_abm.spatial.location import Location
 if TYPE_CHECKING:
     from amr_hub_abm.agent.agent import Agent
     from amr_hub_abm.spatial.door import Door
-    from amr_hub_abm.spatial.engine import SpatialQuery
+    from amr_hub_abm.spatial.engine import DoorCrossingPlan, SpatialQuery
     from amr_hub_abm.spatial.furniture import Content
     from amr_hub_abm.spatial.room import Room
 
@@ -189,6 +189,10 @@ class Task:
     ) -> None:
         """Handle the transition to COMPLETED."""
 
+    def _head_to_location(self, agent: Agent, engine: SpatialQuery) -> None:
+        assert self.location is not None  # noqa: S101
+        engine.head_to_point(agent, (self.location.x, self.location.y))
+
     # -- timing --------------------------------------------------------------
 
     def time_spent(self, current_time: int) -> int:
@@ -284,7 +288,7 @@ class Task:
             return
 
         agent.update_movement_speed_for_task(self, current_time)
-        engine.head_to_point(agent, (self.location.x, self.location.y))
+        self._head_to_location(agent, engine)
         engine.move_one_step(agent)
 
     def _tick_not_started(
@@ -303,7 +307,7 @@ class Task:
         remove_agent_occupancy(agent, current_time=current_time, engine=engine)
         logger.info("Agent %s moving to task location %s.", agent.idx, self.location)
         agent.update_movement_speed_for_task(self, current_time)
-        engine.head_to_point(agent, (self.location.x, self.location.y))
+        self._head_to_location(agent, engine)
         engine.move_one_step(agent)
 
     def _start(self, current_time: int, agent: Agent) -> None:
@@ -359,6 +363,9 @@ class TaskDoorAccess(Task):
     floor: int = 0
     destination_room: int = -1
     buffer_distance: float = 0.05
+    _crossing_plan: DoorCrossingPlan | None = field(
+        default=None, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         """Validate door and compute midpoint location."""
@@ -394,6 +401,13 @@ class TaskDoorAccess(Task):
         assert self.door is not None  # noqa: S101
         return next(r for r in self.door.connecting_rooms if r != self.destination_room)
 
+    def _head_to_location(self, agent: Agent, engine: SpatialQuery) -> None:
+        assert self.door is not None  # noqa: S101
+        assert self.location is not None  # noqa: S101
+        self._crossing_plan = engine.head_to_door(
+            agent, self.door, (self.location.x, self.location.y), self._crossing_plan
+        )
+
     def target_reached(self, agent: Agent, engine: SpatialQuery) -> bool:
         """Require inferred crossings to arrive on the destination side."""
         if not super().target_reached(agent, engine):
@@ -405,6 +419,7 @@ class TaskDoorAccess(Task):
 
     def on_start_moving(self, agent: Agent, engine: SpatialQuery) -> None:
         """Offset the target to the correct side of the door for the destination."""
+        self._crossing_plan = None
         if self.inferred:
             assert self.door is not None  # noqa: S101
             assert self.door.start is not None  # noqa: S101

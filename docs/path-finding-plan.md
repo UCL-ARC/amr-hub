@@ -55,6 +55,49 @@ Plan the integration around the following requirements:
 - Treat artificial boundaries introduced by decomposition as navigation portals, not as door-access tasks. Crossing them must not generate inferred door events or incur door-service duration.
 - Retain the distinction between recorded events, inferred real-door crossings and geometric waypoints.
 
+At CPU simulation startup, the engine constructs a clearance-aware navigation
+mesh for every spatial room and distinct agent interaction radius, by
+triangulating the room after subtracting physical walls and their clearance.
+This assumes static room geometry and agent radii; meshes must be prepared again
+if those change. Standalone `SpatialQuery` callers supply the radii using
+`navigation_radii`. This preparation trades startup time and memory for avoiding
+triangulation during movement. Room wall polygons and spatial indexes are also
+cached for clearance checks and require static wall geometry.
+
+When an agent and target are in the same room, the movement engine checks the
+complete direct segment against the room and physical walls first. If blocked,
+it uses the prepared mesh and shared triangle-edge midpoints as navigation
+waypoints. This also handles internal partitions in convex rooms. CPU movement
+checks each complete proposed segment against the floor's room regions and
+physical wall polygons, including clearance. If every attempt is
+rejected, the agent stays in place and a warning is logged. Door openings remain
+traversable when they provide enough clearance; landing on a door boundary is
+also supported. CPU spatial simulations validate initial agent positions against
+the same floor-wide clearance checks. Random initial positions are sampled with
+at least the agent's interaction radius; invalid fixed positions are rejected.
+The mesh uses a conservative polygonal approximation of rounded wall buffers.
+Its radius is enlarged so the chords do not cut inside the required clearance.
+This recovers some passages blocked by mitred corners, but very narrow feasible
+paths may still be excluded. Rounded buffers introduce more triangles and can
+increase startup time and memory; a spatial index limits adjacency checks.
+A clearance-safe start or target outside the mesh is
+connected to existing portals only where the complete connecting segment is
+safe; no triangulation is needed during movement. For an unsafe target, the
+engine searches the prepared mesh for a reachable safe approach within the
+interaction radius. If no such approach can be found, it raises a simulation
+error, as it does when no route can be found.
+For a blocked door crossing, CPU door tasks try the midpoint and six other
+positions along the opening. A candidate needs a reachable source-side approach,
+a clearance-safe crossing, and a clear destination-side segment to the
+original task target. The selected crossing is retained for the task; its
+source-side route uses the prepared room mesh when necessary. These finite
+candidates can miss feasible crossings, and destination-side detours are not
+searched. A clear crossing is bounded by the distance to its selected waypoint
+but still uses floor-wide safety checks. For both crossing and intra-room waypoints,
+an oversized stochastic step is shortened to the remaining waypoint distance
+without changing its direction; shorter random steps are unchanged. This does
+not add another door task or service duration. GPU movement is unchanged.
+
 ## Validation
 
 Test same-room, direct, multi-room, disconnected and cross-floor journeys;
@@ -66,8 +109,10 @@ Run the full tests and pre-commit checks and report existing failures separately
 ## Limits
 
 Straight-line distances are estimates, not obstacle-aware within-room paths.
-Stochastic movement can cause lateness. Door access restrictions retain existing
-simulation semantics; this change does not introduce opening/locking policies.
+Even deterministic detours can therefore lead to late task starts; the journey
+planner does not reserve additional time for them. Stochastic movement can
+also cause lateness. Door access restrictions retain existing simulation
+semantics; this change does not introduce opening/locking policies.
 
 ## References
 

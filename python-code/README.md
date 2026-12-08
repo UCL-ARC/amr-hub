@@ -37,6 +37,8 @@ This project is developed in collaboration with the [Centre for Advanced Researc
 ### Prerequisites
 
 `amr-hub-abm` requires **Python 3.13** or higher.
+Room triangulation also requires **GEOS 3.10 or newer**. Shapely wheels include
+GEOS; if building Shapely from source, link it against a compatible GEOS version.
 
 We recommend using a virtual environment manager such as [Conda](https://docs.conda.io/projects/conda/en/stable/) or [venv](https://docs.python.org/3/library/venv.html) to create an isolated environment for the package.
 
@@ -84,7 +86,7 @@ pip install -e ".[test]"
 
 ### Running the simulation
 
-The simulation is driven by `simulate()` in `src/amr_hub_abm/run.py`, which is called by example driver scripts in `examples/`.
+The simulation is driven by `simulate()` in `src/amr_hub_abm/run.py`, which is called by example driver scripts in `../examples/`.
 
 #### Configuration
 
@@ -125,6 +127,12 @@ and writes canonical metre geometry; see the
 than metres per second. `length_of_timestep_in_seconds` controls elapsed time
 per timestep but is not applied automatically to movement speed.
 
+For CPU spatial simulations, randomly generated initial agent positions use at
+least the configured `agent_interaction_radius` as wall clearance. Initial
+positions supplied by furniture or other inputs are checked against the floor's
+walls; an invalid position causes an explicit startup error rather than being
+silently moved.
+
 Legacy CSV input remains available during the migration period:
 
 ```yaml
@@ -137,10 +145,10 @@ DuckDB input.
 
 #### Running from the terminal
 
-The simplest way to run a simulation is via `examples/simple.py`:
+From the `python-code` directory, run the simplest simulation example:
 
 ```bash
-uv run python examples/simple.py
+uv run python ../examples/simple.py
 ```
 
 This calls `simulate()` with default flags. To customize, edit `simple.py` and pass arguments to `simulate()`:

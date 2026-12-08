@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
     from amr_hub_abm.agent.agent import Agent
     from amr_hub_abm.spatial.building import Building
+    from amr_hub_abm.spatial.door import Door
     from amr_hub_abm.spatial.location import Location
     from amr_hub_abm.spatial.room import Room
 
@@ -362,6 +363,16 @@ class GPUSpatialQuery:
         # Pass the target destination to the agent so it syncs with the GPU
         agent.target_x = point[0]
         agent.target_y = point[1]
+
+    def head_to_door(
+        self,
+        agent: Agent,
+        _door: Door,
+        target: tuple[float, float],
+        _plan: object = None,
+    ) -> None:
+        """Preserve direct GPU steering for door tasks."""
+        self.head_to_point(agent, target)
 
     # ------------------------------------------------------------------------------
 
