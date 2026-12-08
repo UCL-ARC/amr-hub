@@ -61,7 +61,8 @@ triangulating the room after subtracting physical walls and their clearance.
 This assumes static room geometry and agent radii; meshes must be prepared again
 if those change. Standalone `SpatialQuery` callers supply the radii using
 `navigation_radii`. This preparation trades startup time and memory for avoiding
-triangulation during movement.
+triangulation during movement. Room wall polygons and spatial indexes are also
+cached for clearance checks and require static wall geometry.
 
 When an agent and target are in the same room, the movement engine checks the
 complete direct segment against the room and physical walls first. If blocked,

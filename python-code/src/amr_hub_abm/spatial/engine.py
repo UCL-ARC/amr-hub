@@ -46,6 +46,7 @@ class SpatialQuery:
     __slots__ = (
         "_floor_geometry",
         "_navigation_meshes",
+        "_room_wall_indexes",
         "max_movement_attempts",
         "space",
     )
@@ -61,6 +62,7 @@ class SpatialQuery:
         self.space = space
         self.max_movement_attempts = max_movement_attempts
         self._navigation_meshes: dict[tuple[int, float], NavigationMesh] = {}
+        self._room_wall_indexes: dict[int, shapely.STRtree] = {}
         self._floor_geometry: dict[
             tuple[str, int], tuple[shapely.Geometry, shapely.STRtree]
         ] = {}
@@ -74,8 +76,32 @@ class SpatialQuery:
                     if room.walls:
                         for radius in radii:
                             self._navigation_meshes[id(room), radius] = (
-                                NavigationMesh.from_room(room, radius)
+                                NavigationMesh.from_room(
+                                    room, radius, wall_index=self._room_walls(room)
+                                )
                             )
+
+    def _room_walls(self, room: Room) -> shapely.STRtree:
+        if not room.walls:
+            msg = f"Room {room.name} has no walls defined."
+            raise SimulationModeError(msg)
+        key = id(room)
+        if key not in self._room_wall_indexes:
+            self._room_wall_indexes[key] = shapely.STRtree(
+                [wall.polygon for wall in room.walls]
+            )
+        return self._room_wall_indexes[key]
+
+    def _room_segment_is_clear(
+        self,
+        room: Room,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        clearance: float,
+    ) -> bool:
+        return segment_is_clear(
+            room, start, end, clearance, wall_index=self._room_walls(room)
+        )
 
     # ------------------------------------------------------------------------------
     def get_room(
@@ -216,25 +242,42 @@ class SpatialQuery:
         """Head directly to a clear target, or via a safe intra-room waypoint."""
         agent.navigation_waypoint = None
         agent.navigation_allow_room_crossing = False
+        self._head_to_point(
+            agent, point, self.get_room(agent), self.get_room(agent, coords=point)
+        )
+
+    def _head_to_point(
+        self,
+        agent: Agent,
+        point: tuple[float, float],
+        room: Room | None,
+        target_room: Room | None,
+    ) -> None:
+        agent.navigation_waypoint = None
+        agent.navigation_allow_room_crossing = False
         start = (agent.location.x, agent.location.y)
-        room = self.get_room(agent)
-        target_room = self.get_room(agent, coords=point)
         if room is not None and target_room is not None and room is target_room:
-            if not segment_is_clear(room, start, point, agent.interaction_radius):
+            if not self._room_segment_is_clear(
+                room, start, point, agent.interaction_radius
+            ):
                 distance = math.dist(start, point)
-                if 0 < agent.interaction_radius < distance and not segment_is_clear(
-                    room, point, point, agent.interaction_radius
+                if 0 < agent.interaction_radius < distance and not (
+                    self._room_segment_is_clear(
+                        room, point, point, agent.interaction_radius
+                    )
                 ):
                     fraction = agent.interaction_radius * (1 - 1e-9) / distance
                     approach = (
                         point[0] + (start[0] - point[0]) * fraction,
                         point[1] + (start[1] - point[1]) * fraction,
                     )
-                    if segment_is_clear(
+                    if self._room_segment_is_clear(
                         room, start, approach, agent.interaction_radius
                     ):
                         point = approach
-                if not segment_is_clear(room, start, point, agent.interaction_radius):
+                if not self._room_segment_is_clear(
+                    room, start, point, agent.interaction_radius
+                ):
                     key = (id(room), agent.interaction_radius)
                     if key not in self._navigation_meshes:
                         msg = (
@@ -244,7 +287,9 @@ class SpatialQuery:
                         )
                         raise SimulationModeError(msg)
                     mesh = self._navigation_meshes[key]
-                    if segment_is_clear(room, point, point, agent.interaction_radius):
+                    if self._room_segment_is_clear(
+                        room, point, point, agent.interaction_radius
+                    ):
                         point = mesh.next_waypoint(
                             room, start, point, agent.interaction_radius
                         )
@@ -268,7 +313,7 @@ class SpatialQuery:
         geometry: tuple[shapely.Geometry, shapely.STRtree],
     ) -> bool | None:
         regions, walls = geometry
-        if segment_is_clear(room, start, target, clearance):
+        if self._room_segment_is_clear(room, start, target, clearance):
             segment = Point(start) if start == target else LineString([start, target])
             return self._floor_segment_is_clear(segment, regions, walls, clearance)
         key = (id(room), clearance)
@@ -312,8 +357,10 @@ class SpatialQuery:
                 or not self._floor_segment_is_clear(
                     LineString([approach, exit_point]), regions, walls, clearance
                 )
-                or not segment_is_clear(room, approach, approach, clearance)
-                or not segment_is_clear(destination, exit_point, target, clearance)
+                or not self._room_segment_is_clear(room, approach, approach, clearance)
+                or not self._room_segment_is_clear(
+                    destination, exit_point, target, clearance
+                )
                 or not self._floor_segment_is_clear(
                     LineString([exit_point, target]), regions, walls, clearance
                 )
@@ -353,7 +400,9 @@ class SpatialQuery:
             if not self._floor_segment_is_clear(
                 segment, regions, walls, agent.interaction_radius
             ):
-                self.head_to_point(agent, plan.exit)
+                self._head_to_point(
+                    agent, plan.exit, room, self.get_room(agent, coords=plan.exit)
+                )
                 return plan
         if (
             room is not None
@@ -368,7 +417,7 @@ class SpatialQuery:
             if plan is None and self._floor_segment_is_clear(
                 segment, regions, walls, agent.interaction_radius
             ):
-                self.head_to_point(agent, target)
+                self._head_to_point(agent, target, room, destination)
                 agent.navigation_waypoint = target
                 agent.navigation_allow_room_crossing = True
                 return None
@@ -378,16 +427,23 @@ class SpatialQuery:
             if door.line.intersects(crossing) and self._floor_segment_is_clear(
                 crossing, regions, walls, agent.interaction_radius
             ):
-                self.head_to_point(agent, plan.exit)
+                self._head_to_point(
+                    agent, plan.exit, room, self.get_room(agent, coords=plan.exit)
+                )
                 agent.navigation_waypoint = plan.exit
                 agent.navigation_allow_room_crossing = True
             else:
                 if math.dist(start, plan.approach) <= 1e-8:
                     msg = f"No clearance-safe crossing through door {door.door_id}."
                     raise SimulationModeError(msg)
-                self.head_to_point(agent, plan.approach)
+                self._head_to_point(
+                    agent,
+                    plan.approach,
+                    room,
+                    self.get_room(agent, coords=plan.approach),
+                )
             return plan
-        self.head_to_point(agent, target)
+        self._head_to_point(agent, target, room, destination)
         return None
 
     # ------------------------------------------------------------------------------
@@ -462,7 +518,7 @@ class SpatialQuery:
                     scale = waypoint_distance / proposed_distance
                     new_x = start[0] + delta_x * scale
                     new_y = start[1] + delta_y * scale
-            if current_room is not None and not segment_is_clear(
+            if current_room is not None and not self._room_segment_is_clear(
                 current_room, start, (new_x, new_y), agent.interaction_radius
             ):
                 continue

@@ -119,6 +119,32 @@ def test_retry_accepts_safe_step_after_wall_crossing(
     assert agent.location.x == pytest.approx(1.6)
 
 
+@pytest.mark.parametrize(
+    ("start", "end", "clearance"),
+    [
+        ((0.2, 0.9), (0.2, 1.1), 0.1),
+        ((0.2, 0.9), (0.2, 1.1), 0.100000002),
+        ((0.1, 0.9), (0.1, 1.1), 0.0),
+        ((0.5, 1.0), (0.5, 1.0), 0.0),
+        ((1.5, 1.0), (2.5, 1.0), 0.01),
+        ((0.5, 1.0), (1.5, 1.0), 0.01),
+    ],
+)
+def test_indexed_room_clearance_matches_uncached_checks(
+    rng_generator: np.random.Generator,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    clearance: float,
+) -> None:
+    """Indexed checks preserve wall contact, clearance, and room boundaries."""
+    room = two_room_engine(rng_generator, doorway=False).space[0].floors[0].rooms[0]
+    assert room.walls is not None
+    index = shapely.STRtree([wall.polygon for wall in room.walls])
+    assert segment_is_clear(
+        room, start, end, clearance, wall_index=index
+    ) == segment_is_clear(room, start, end, clearance)
+
+
 def test_target_near_wall_can_be_reached_within_interaction_radius(
     rng_generator: np.random.Generator,
 ) -> None:
@@ -142,6 +168,42 @@ def test_target_near_wall_can_be_reached_within_interaction_radius(
             break
     assert task.progress == TaskProgress.COMPLETED
     assert engine.is_target_reached(agent.location, target, agent.interaction_radius)
+
+
+def test_door_steering_reuses_room_lookups(
+    rng_generator: np.random.Generator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reuse door steering lookups without retaining them across movement."""
+    engine = two_room_engine(rng_generator, doorway=True)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1.8, y=1, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.3,
+        stochasticity=0,
+        interaction_radius=0.01,
+    )
+    door = engine.space[0].floors[0].rooms[0].doors[0]
+    get_room = SpatialQuery.get_room
+    calls = 0
+
+    def count_lookups(
+        spatial: SpatialQuery, agent: Agent, coords: tuple[float, float] | None = None
+    ) -> Room | None:
+        nonlocal calls
+        calls += 1
+        return get_room(spatial, agent, coords)
+
+    monkeypatch.setattr(SpatialQuery, "get_room", count_lookups)
+    engine.head_to_door(agent, door, (2.05, 1))
+    assert calls == 2
+    engine.move_one_step(agent)
+    assert agent.location.x == pytest.approx(2.05)
+    calls = 0
+    engine.head_to_door(agent, door, (2.5, 1))
+    assert calls == 2
+    assert agent.heading_rad == pytest.approx(0)
 
 
 @pytest.mark.parametrize("speed", [0.5, 1.0])
@@ -760,6 +822,36 @@ def test_navigation_mesh_identical_safe_endpoints(
     mesh = NavigationMesh.from_room(l_shaped_room, clearance)
     assert segment_is_clear(l_shaped_room, point, point, clearance)
     assert mesh.next_waypoint(l_shaped_room, point, point, clearance) == point
+
+
+def test_cpu_navigation_reuses_prepared_wall_polygons(
+    l_shaped_room: Room,
+    rng_generator: np.random.Generator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Routing and movement use prepared room and floor wall geometry."""
+    agent = Agent(
+        idx=1,
+        location=Location(x=0.75, y=3.25, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.11,
+        movement_speed=0.05,
+        stochasticity=0,
+    )
+    engine = SpatialQuery(
+        [Building(name="A", floors=[Floor(floor_number=1, rooms=[l_shaped_room])])],
+        navigation_radii=[agent.interaction_radius],
+    )
+    engine.validate_initial_position(agent)
+
+    def fail_if_rebuilt(_wall: Wall) -> None:
+        pytest.fail("Movement must reuse prepared wall polygons.")
+
+    monkeypatch.setattr(Wall, "polygon", property(fail_if_rebuilt))
+    engine.head_to_point(agent, (3.25, 0.75))
+    engine.move_one_step(agent)
+    assert (agent.location.x, agent.location.y) != (0.75, 3.25)
 
 
 def test_navigation_mesh_identical_unsafe_endpoints_raise(l_shaped_room: Room) -> None:

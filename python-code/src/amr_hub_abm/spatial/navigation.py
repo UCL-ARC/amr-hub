@@ -38,13 +38,29 @@ def triangulate_region(region: BaseGeometry) -> tuple[Polygon, ...]:
 
 
 def segment_is_clear(
-    room: Room, start: Coordinates, end: Coordinates, clearance: float
+    room: Room,
+    start: Coordinates,
+    end: Coordinates,
+    clearance: float,
+    *,
+    wall_index: shapely.STRtree | None = None,
 ) -> bool:
-    """Check that the entire segment stays in the room and clear of walls."""
+    """Check a segment against the room and walls, optionally using cached walls."""
     if not room.walls:
         msg = f"Room {room.name} has no walls defined."
         raise SimulationModeError(msg)
     segment = Point(start) if start == end else LineString([start, end])
+    if wall_index is not None:
+        if not room.region.covers(segment):
+            return False
+        nearby = wall_index.query(
+            segment, predicate="dwithin", distance=max(0, clearance)
+        )
+        return all(
+            not segment.intersects(wall_index.geometries[index])
+            and segment.distance(wall_index.geometries[index]) >= clearance - 1e-9
+            for index in nearby
+        )
     return room.region.covers(segment) and all(
         not segment.intersects(wall.polygon)
         and segment.distance(wall.polygon) >= clearance - 1e-9
@@ -59,13 +75,22 @@ class NavigationMesh:
     triangles: tuple[Polygon, ...]
     portals: tuple[tuple[Coordinates, ...], ...]
     graph: nx.Graph
+    wall_index: shapely.STRtree | None = None
 
     @classmethod
-    def from_room(cls, room: Room, clearance: float) -> NavigationMesh:
+    def from_room(
+        cls,
+        room: Room,
+        clearance: float,
+        *,
+        wall_index: shapely.STRtree | None = None,
+    ) -> NavigationMesh:
         """Triangulate the walkable area, which may be empty for this clearance."""
         if not room.walls:
             msg = f"Room {room.name} has no walls defined."
             raise SimulationModeError(msg)
+        if wall_index is None:
+            wall_index = shapely.STRtree([wall.polygon for wall in room.walls])
 
         # Inflate the polygonal approximation so its chords stay outside clearance.
         buffer_radius = (clearance + 1e-8) / math.cos(
@@ -73,13 +98,13 @@ class NavigationMesh:
         )
         obstacles = shapely.union_all(
             [
-                wall.polygon.buffer(buffer_radius, quad_segs=_BUFFER_QUADRANT_SEGMENTS)
-                for wall in room.walls
+                polygon.buffer(buffer_radius, quad_segs=_BUFFER_QUADRANT_SEGMENTS)
+                for polygon in wall_index.geometries
             ]
         )
         walkable = room.region.difference(obstacles)
         if walkable.is_empty:
-            return cls((), (), nx.Graph())
+            return cls((), (), nx.Graph(), wall_index)
         triangles = triangulate_region(walkable)
         portals: list[list[Coordinates]] = [[] for _ in triangles]
         tree = shapely.STRtree(triangles)
@@ -100,7 +125,7 @@ class NavigationMesh:
             graph.add_nodes_from(triangle_portals)
             for start, end in itertools.combinations(triangle_portals, 2):
                 graph.add_edge(start, end, weight=math.dist(start, end))
-        return cls(triangles, tuple(tuple(p) for p in portals), graph)
+        return cls(triangles, tuple(tuple(p) for p in portals), graph, wall_index)
 
     def _connect_point(
         self,
@@ -116,7 +141,9 @@ class NavigationMesh:
             if triangle.covers(Point(point))
         ]
         if not containing:
-            if not segment_is_clear(room, point, point, clearance):
+            if not segment_is_clear(
+                room, point, point, clearance, wall_index=self.wall_index
+            ):
                 msg = (
                     f"Point {point} is outside the walkable area of room "
                     f"{room.name} at clearance {clearance}."
@@ -126,7 +153,9 @@ class NavigationMesh:
         else:
             portals = {portal for i in containing for portal in self.portals[i]}
         for portal in portals:
-            if segment_is_clear(room, point, portal, clearance):
+            if segment_is_clear(
+                room, point, portal, clearance, wall_index=self.wall_index
+            ):
                 graph.add_edge(point, portal, weight=math.dist(point, portal))
 
     def next_waypoint(
@@ -173,14 +202,16 @@ class NavigationMesh:
             nearest, _ = nearest_points(triangle, target_point)
             approach = (nearest.x, nearest.y)
             if math.dist(approach, target) > clearance or not segment_is_clear(
-                room, approach, approach, clearance
+                room, approach, approach, clearance, wall_index=self.wall_index
             ):
                 continue
-            if segment_is_clear(room, start, approach, clearance):
+            if segment_is_clear(
+                room, start, approach, clearance, wall_index=self.wall_index
+            ):
                 return approach
             for portal in self.portals[i]:
                 if portal in paths and segment_is_clear(
-                    room, portal, approach, clearance
+                    room, portal, approach, clearance, wall_index=self.wall_index
                 ):
                     path = paths[portal]
                     return path[1] if len(path) > 1 else approach
