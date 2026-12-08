@@ -122,7 +122,7 @@ class NavigationMesh:
     def next_waypoint(
         self, room: Room, start: Coordinates, target: Coordinates, clearance: float
     ) -> Coordinates:
-        """Find the next portal on a route from start to target."""
+        """Find the next portal, or return the target if already there."""
         if not self.triangles:
             msg = f"Room {room.name} has no walkable area at clearance {clearance}."
             raise SimulationModeError(msg)
@@ -137,7 +137,7 @@ class NavigationMesh:
                 f"No clearance-safe route in room {room.name} from {start} to {target}."
             )
             raise SimulationModeError(msg) from exc
-        return path[1]
+        return path[1] if len(path) > 1 else path[0]
 
     def next_approach_waypoint(
         self, room: Room, start: Coordinates, target: Coordinates, clearance: float

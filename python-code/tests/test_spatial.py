@@ -595,6 +595,26 @@ def test_agent_navigates_l_shaped_room_without_crossing_walls(
     assert engine.is_target_reached(agent.location, target, agent.interaction_radius)
 
 
+@pytest.mark.parametrize("point", [(0.75, 3.25), (1.32, 1.32)])
+def test_navigation_mesh_identical_safe_endpoints(
+    l_shaped_room: Room, point: tuple[float, float]
+) -> None:
+    """A safe point is its own waypoint, whether inside or outside the mesh."""
+    clearance = 0.11
+    mesh = NavigationMesh.from_room(l_shaped_room, clearance)
+    assert segment_is_clear(l_shaped_room, point, point, clearance)
+    assert mesh.next_waypoint(l_shaped_room, point, point, clearance) == point
+
+
+def test_navigation_mesh_identical_unsafe_endpoints_raise(l_shaped_room: Room) -> None:
+    """Identical endpoints do not bypass clearance validation."""
+    clearance = 0.11
+    mesh = NavigationMesh.from_room(l_shaped_room, clearance)
+    point = (0.01, 2.0)
+    with pytest.raises(SimulationModeError, match="outside the walkable area"):
+        mesh.next_waypoint(l_shaped_room, point, point, clearance)
+
+
 @pytest.mark.parametrize("outside_start", [True, False])
 @pytest.mark.parametrize("stochasticity", [0.0, 0.05])
 def test_safe_position_outside_mesh_can_navigate(
