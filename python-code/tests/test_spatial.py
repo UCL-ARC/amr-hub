@@ -11,7 +11,7 @@ from amr_hub_abm.agent.agent import Agent
 from amr_hub_abm.exceptions import SimulationModeError
 from amr_hub_abm.spatial.building import Building
 from amr_hub_abm.spatial.door import Door
-from amr_hub_abm.spatial.engine import SpatialQuery
+from amr_hub_abm.spatial.engine import DoorCrossingPlan, SpatialQuery
 from amr_hub_abm.spatial.floor import Floor
 from amr_hub_abm.spatial.location import Location
 from amr_hub_abm.spatial.navigation import NavigationMesh, segment_is_clear
@@ -369,6 +369,161 @@ def test_door_too_narrow_for_clearance_reports_error(
     door = engine.space[0].floors[0].rooms[0].doors[0]
     with pytest.raises(SimulationModeError, match="No clearance-safe approach"):
         engine.head_to_door(agent, door, (2.05, 1))
+
+
+@pytest.mark.parametrize("stochasticity", [0.0, 0.05])
+@pytest.mark.parametrize("enclosed_midpoint", [False, True])
+def test_door_crossing_uses_alternative_when_midpoint_is_obstructed(
+    rng_generator: np.random.Generator,
+    monkeypatch: pytest.MonkeyPatch,
+    stochasticity: float,
+    *,
+    enclosed_midpoint: bool,
+) -> None:
+    """Reach the original door target using a safe off-centre crossing."""
+    initial_engine = two_room_engine(rng_generator, doorway=True)
+    space = initial_engine.space
+    source, destination = space[0].floors[0].rooms
+    assert source.walls is not None
+    if enclosed_midpoint:
+        source.walls.extend(
+            [
+                Wall((1.5, 0.9), (1.5, 1.1), thickness=0.04),
+                Wall((1.5, 0.9), (2.0, 0.9), thickness=0.04),
+                Wall((1.5, 1.1), (2.0, 1.1), thickness=0.04),
+            ]
+        )
+    else:
+        source.walls.append(Wall((1.9, 0.92), (1.9, 1.08), thickness=0.04))
+    engine = SpatialQuery(space, navigation_radii=[0.05])
+    door = source.doors[0]
+    agent = Agent(
+        idx=1,
+        location=Location(x=1.0, y=1.0, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=0.05,
+        stochasticity=stochasticity,
+        interaction_radius=0.05,
+    )
+    task = TaskDoorAccess(
+        time_needed=2,
+        time_due=100,
+        door=door,
+        building="A",
+        floor=1,
+        destination_room=destination.room_id,
+        inferred=True,
+        fixed_speed=True,
+    )
+
+    def fail_if_triangulated(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Door navigation must use the precomputed meshes.")
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", fail_if_triangulated)
+    find_crossing = SpatialQuery._find_door_crossing  # noqa: SLF001
+    searches = 0
+
+    def count_searches(  # noqa: PLR0913
+        engine: SpatialQuery,
+        agent: Agent,
+        door: Door,
+        source: Room,
+        destination: Room,
+        target: tuple[float, float],
+    ) -> DoorCrossingPlan:
+        nonlocal searches
+        searches += 1
+        return find_crossing(engine, agent, door, source, destination, target)
+
+    monkeypatch.setattr(SpatialQuery, "_find_door_crossing", count_searches)
+    walls = [
+        wall.polygon for room in (source, destination) for wall in room.walls or []
+    ]
+    regions = shapely.union_all([source.region, destination.region])
+    crossed = False
+    for current_time in range(250):
+        before = (agent.location.x, agent.location.y)
+        before_room = engine.get_room(agent)
+        task.update_progress(current_time, agent, engine)
+        after = (agent.location.x, agent.location.y)
+        segment = Point(before) if before == after else LineString([before, after])
+        assert regions.covers(segment)
+        assert all(
+            not segment.intersects(wall) and segment.distance(wall) >= 0.05 - 1e-9
+            for wall in walls
+        )
+        if before_room is source and engine.get_room(agent) is destination:
+            crossing = segment.intersection(door.line)
+            assert not crossing.is_empty
+            assert crossing.distance(Point(2.0, 1.0)) > 0.1
+            crossed = True
+        if task.progress == TaskProgress.COMPLETED:
+            break
+
+    assert task.progress == TaskProgress.COMPLETED
+    assert task.time_started is not None
+    assert task.time_completed is not None
+    assert task.time_completed - task.time_started == 2
+    assert searches == 1
+    assert crossed
+    assert engine.get_room(agent) is destination
+    assert task.location is not None
+    assert engine.is_target_reached(agent.location, task.location, 0.05)
+
+
+def test_door_alternative_direct_route_does_not_require_mesh(
+    rng_generator: np.random.Generator,
+) -> None:
+    """Keep trying candidates when an earlier approach needs an unprepared mesh."""
+    initial_engine = two_room_engine(rng_generator, doorway=True)
+    space = initial_engine.space
+    source = space[0].floors[0].rooms[0]
+    assert source.walls is not None
+    source.walls.extend(
+        [
+            Wall((1.5, 0.9), (1.5, 1.1), thickness=0.04),
+            Wall((1.5, 0.9), (2.0, 0.9), thickness=0.04),
+            Wall((1.5, 1.1), (2.0, 1.1), thickness=0.04),
+        ]
+    )
+    engine = SpatialQuery(space)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1.0, y=0.6, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.05,
+    )
+    plan = engine.head_to_door(agent, source.doors[0], (2.1, 1.0))
+    assert plan is not None
+    assert plan.approach[1] == pytest.approx(0.75)
+
+
+def test_door_approach_checks_walls_from_other_rooms(
+    rng_generator: np.random.Generator,
+) -> None:
+    """Reject an approach blocked by a floor wall outside the source wall list."""
+    initial_engine = two_room_engine(rng_generator, doorway=True)
+    space = initial_engine.space
+    source, destination = space[0].floors[0].rooms
+    assert destination.walls is not None
+    other_wall = Wall((1.45, 0.98), (1.45, 1.02), thickness=0.04)
+    destination.walls.append(other_wall)
+    engine = SpatialQuery(space)
+    start = (1.0, 1.0)
+    agent = Agent(
+        idx=1,
+        location=Location(x=start[0], y=start[1], floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.05,
+    )
+    plan = engine.head_to_door(agent, source.doors[0], (2.1, 1.0))
+    assert plan is not None
+    approach = LineString([start, plan.approach])
+    assert approach.distance(other_wall.polygon) >= 0.05 - 1e-9
+    assert plan.approach[1] != pytest.approx(1.0)
 
 
 def test_get_room(rng_generator: np.random.Generator) -> None:

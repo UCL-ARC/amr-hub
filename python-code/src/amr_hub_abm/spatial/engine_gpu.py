@@ -365,7 +365,11 @@ class GPUSpatialQuery:
         agent.target_y = point[1]
 
     def head_to_door(
-        self, agent: Agent, _door: Door, target: tuple[float, float]
+        self,
+        agent: Agent,
+        _door: Door,
+        target: tuple[float, float],
+        _plan: object = None,
     ) -> None:
         """Preserve direct GPU steering for door tasks."""
         self.head_to_point(agent, target)

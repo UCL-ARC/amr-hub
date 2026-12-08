@@ -126,18 +126,27 @@ class NavigationMesh:
         if not self.triangles:
             msg = f"Room {room.name} has no walkable area at clearance {clearance}."
             raise SimulationModeError(msg)
-        graph = self.graph.copy()
-        for point in (start, target):
-            self._connect_point(graph, room, point, clearance)
-
-        try:
-            path = nx.shortest_path(graph, start, target, weight="weight")
-        except nx.NetworkXNoPath as exc:
+        path = self.find_route(room, start, target, clearance)
+        if path is None:
             msg = (
                 f"No clearance-safe route in room {room.name} from {start} to {target}."
             )
-            raise SimulationModeError(msg) from exc
+            raise SimulationModeError(msg)
         return path[1] if len(path) > 1 else path[0]
+
+    def find_route(
+        self, room: Room, start: Coordinates, target: Coordinates, clearance: float
+    ) -> list[Coordinates] | None:
+        """Find a route through the prepared mesh, if one exists."""
+        if not self.triangles:
+            return None
+        graph = self.graph.copy()
+        for point in (start, target):
+            self._connect_point(graph, room, point, clearance)
+        try:
+            return nx.shortest_path(graph, start, target, weight="weight")
+        except nx.NetworkXNoPath:
+            return None
 
     def next_approach_waypoint(
         self, room: Room, start: Coordinates, target: Coordinates, clearance: float

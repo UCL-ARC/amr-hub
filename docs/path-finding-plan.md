@@ -81,10 +81,14 @@ safe; no triangulation is needed during movement. For an unsafe target, the
 engine searches the prepared mesh for a reachable safe approach within the
 interaction radius. If no such approach can be found, it raises a simulation
 error, as it does when no route can be found.
-For a blocked door crossing, CPU door tasks route to a clearance-safe point on
-the source side using the prepared room mesh, then cross when the direct path
-is clear. A clear crossing is bounded by the distance to the door target but
-still uses floor-wide safety checks. For both crossing and intra-room waypoints,
+For a blocked door crossing, CPU door tasks try the midpoint and six other
+positions along the opening. A candidate needs a reachable source-side approach,
+a clearance-safe crossing, and a clear destination-side segment to the
+original task target. The selected crossing is retained for the task; its
+source-side route uses the prepared room mesh when necessary. These finite
+candidates can miss feasible crossings, and destination-side detours are not
+searched. A clear crossing is bounded by the distance to its selected waypoint
+but still uses floor-wide safety checks. For both crossing and intra-room waypoints,
 an oversized stochastic step is shortened to the remaining waypoint distance
 without changing its direction; shorter random steps are unchanged. This does
 not add another door task or service duration. GPU movement is unchanged.

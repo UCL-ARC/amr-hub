@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 import shapely
@@ -29,6 +30,14 @@ if TYPE_CHECKING:
     from amr_hub_abm.spatial.room import Room
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DoorCrossingPlan:
+    """Source and destination points for one selected door crossing."""
+
+    approach: tuple[float, float]
+    exit: tuple[float, float]
 
 
 class SpatialQuery:
@@ -250,12 +259,102 @@ class SpatialQuery:
         delta_y = point[1] - start[1]
         agent.heading_rad = math.atan2(delta_y, delta_x) % (2 * math.pi)
 
+    def _room_route_exists(
+        self,
+        room: Room,
+        start: tuple[float, float],
+        target: tuple[float, float],
+        clearance: float,
+        geometry: tuple[shapely.Geometry, shapely.STRtree],
+    ) -> bool | None:
+        regions, walls = geometry
+        if segment_is_clear(room, start, target, clearance):
+            segment = Point(start) if start == target else LineString([start, target])
+            return self._floor_segment_is_clear(segment, regions, walls, clearance)
+        key = (id(room), clearance)
+        if key not in self._navigation_meshes:
+            return None
+        path = self._navigation_meshes[key].find_route(room, start, target, clearance)
+        return path is not None and all(
+            self._floor_segment_is_clear(
+                LineString([before, after]), regions, walls, clearance
+            )
+            for before, after in pairwise(path)
+        )
+
+    def _find_door_crossing(
+        self,
+        agent: Agent,
+        door: Door,
+        room: Room,
+        destination: Room,
+        target: tuple[float, float],
+    ) -> DoorCrossingPlan:
+        if door.start is None or door.end is None:
+            msg = f"Door {door.door_id} has no spatial endpoints."
+            raise SimulationModeError(msg)
+        start = (agent.location.x, agent.location.y)
+        clearance = agent.interaction_radius
+        regions, walls = self._movement_geometry(agent)
+        dx = door.end[0] - door.start[0]
+        dy = door.end[1] - door.start[1]
+        missing_mesh = False
+        for fraction in (0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875):
+            shift_x, shift_y = (fraction - 0.5) * dx, (fraction - 0.5) * dy
+            approach = (
+                door.start[0] + door.end[0] - target[0] + shift_x,
+                door.start[1] + door.end[1] - target[1] + shift_y,
+            )
+            exit_point = (target[0] + shift_x, target[1] + shift_y)
+            if (
+                self.get_room(agent, coords=approach) is not room
+                or self.get_room(agent, coords=exit_point) is not destination
+                or not self._floor_segment_is_clear(
+                    LineString([approach, exit_point]), regions, walls, clearance
+                )
+                or not segment_is_clear(room, approach, approach, clearance)
+                or not segment_is_clear(destination, exit_point, target, clearance)
+                or not self._floor_segment_is_clear(
+                    LineString([exit_point, target]), regions, walls, clearance
+                )
+            ):
+                continue
+            reachable = self._room_route_exists(
+                room, start, approach, clearance, (regions, walls)
+            )
+            if reachable:
+                return DoorCrossingPlan(approach, exit_point)
+            if reachable is None:
+                missing_mesh = True
+        if missing_mesh:
+            msg = (
+                f"No navigation mesh prepared for room {room.name} at clearance "
+                f"{clearance}. Supply the agent's radius when constructing "
+                "SpatialQuery."
+            )
+            raise SimulationModeError(msg)
+        msg = f"No clearance-safe approach to door {door.door_id}."
+        raise SimulationModeError(msg)
+
     def head_to_door(
-        self, agent: Agent, door: Door, target: tuple[float, float]
-    ) -> None:
-        """Approach an obstructed doorway from the current room before crossing."""
+        self,
+        agent: Agent,
+        door: Door,
+        target: tuple[float, float],
+        plan: DoorCrossingPlan | None = None,
+    ) -> DoorCrossingPlan | None:
+        """Steer towards a door, retaining a selected alternative crossing."""
         room = self.get_room(agent)
         destination = self.get_room(agent, coords=target)
+        if plan is not None and room is destination and destination is not None:
+            start = (agent.location.x, agent.location.y)
+            segment = Point(start) if start == target else LineString([start, target])
+            regions, walls = self._movement_geometry(agent)
+            if not self._floor_segment_is_clear(
+                segment, regions, walls, agent.interaction_radius
+            ):
+                self.head_to_point(agent, plan.exit)
+                return plan
         if (
             room is not None
             and destination is not None
@@ -266,33 +365,30 @@ class SpatialQuery:
             start = (agent.location.x, agent.location.y)
             segment = Point(start) if start == target else LineString([start, target])
             regions, walls = self._movement_geometry(agent)
-            if not self._floor_segment_is_clear(
+            if plan is None and self._floor_segment_is_clear(
                 segment, regions, walls, agent.interaction_radius
             ):
-                if door.start is None or door.end is None:
-                    msg = f"Door {door.door_id} has no spatial endpoints."
-                    raise SimulationModeError(msg)
-                approach = (
-                    door.start[0] + door.end[0] - target[0],
-                    door.start[1] + door.end[1] - target[1],
-                )
-                if self.get_room(agent, coords=approach) is not room or not (
-                    self._floor_segment_is_clear(
-                        Point(approach), regions, walls, agent.interaction_radius
-                    )
-                ):
-                    msg = f"No clearance-safe approach to door {door.door_id}."
-                    raise SimulationModeError(msg)
-                if math.dist(start, approach) <= 1e-8:
+                self.head_to_point(agent, target)
+                agent.navigation_waypoint = target
+                agent.navigation_allow_room_crossing = True
+                return None
+            if plan is None:
+                plan = self._find_door_crossing(agent, door, room, destination, target)
+            crossing = LineString([start, plan.exit])
+            if door.line.intersects(crossing) and self._floor_segment_is_clear(
+                crossing, regions, walls, agent.interaction_radius
+            ):
+                self.head_to_point(agent, plan.exit)
+                agent.navigation_waypoint = plan.exit
+                agent.navigation_allow_room_crossing = True
+            else:
+                if math.dist(start, plan.approach) <= 1e-8:
                     msg = f"No clearance-safe crossing through door {door.door_id}."
                     raise SimulationModeError(msg)
-                self.head_to_point(agent, approach)
-                return
-            self.head_to_point(agent, target)
-            agent.navigation_waypoint = target
-            agent.navigation_allow_room_crossing = True
-            return
+                self.head_to_point(agent, plan.approach)
+            return plan
         self.head_to_point(agent, target)
+        return None
 
     # ------------------------------------------------------------------------------
 

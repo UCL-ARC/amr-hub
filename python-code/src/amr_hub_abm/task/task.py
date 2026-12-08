@@ -34,7 +34,7 @@ from amr_hub_abm.spatial.location import Location
 if TYPE_CHECKING:
     from amr_hub_abm.agent.agent import Agent
     from amr_hub_abm.spatial.door import Door
-    from amr_hub_abm.spatial.engine import SpatialQuery
+    from amr_hub_abm.spatial.engine import DoorCrossingPlan, SpatialQuery
     from amr_hub_abm.spatial.furniture import Content
     from amr_hub_abm.spatial.room import Room
 
@@ -363,6 +363,9 @@ class TaskDoorAccess(Task):
     floor: int = 0
     destination_room: int = -1
     buffer_distance: float = 0.05
+    _crossing_plan: DoorCrossingPlan | None = field(
+        default=None, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         """Validate door and compute midpoint location."""
@@ -401,7 +404,9 @@ class TaskDoorAccess(Task):
     def _head_to_location(self, agent: Agent, engine: SpatialQuery) -> None:
         assert self.door is not None  # noqa: S101
         assert self.location is not None  # noqa: S101
-        engine.head_to_door(agent, self.door, (self.location.x, self.location.y))
+        self._crossing_plan = engine.head_to_door(
+            agent, self.door, (self.location.x, self.location.y), self._crossing_plan
+        )
 
     def target_reached(self, agent: Agent, engine: SpatialQuery) -> bool:
         """Require inferred crossings to arrive on the destination side."""
@@ -414,6 +419,7 @@ class TaskDoorAccess(Task):
 
     def on_start_moving(self, agent: Agent, engine: SpatialQuery) -> None:
         """Offset the target to the correct side of the door for the destination."""
+        self._crossing_plan = None
         if self.inferred:
             assert self.door is not None  # noqa: S101
             assert self.door.start is not None  # noqa: S101
