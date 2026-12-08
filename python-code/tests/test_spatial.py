@@ -119,6 +119,54 @@ def test_retry_accepts_safe_step_after_wall_crossing(
     assert agent.location.x == pytest.approx(1.6)
 
 
+def test_step_outside_floor_is_rejected(
+    rng_generator: np.random.Generator, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A proposal ending outside all rooms cannot move the agent off the floor."""
+    engine = two_room_engine(rng_generator, doorway=False)
+    start = Location(x=1.5, y=1, floor=1, building="A")
+    agent = Agent(
+        idx=1,
+        location=start,
+        heading_rad=0,
+        rng_generator=rng_generator,
+        movement_speed=4,
+        stochasticity=0,
+    )
+    engine.move_one_step(agent)
+    assert agent.location == start
+    assert "could not find a safe step" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("building", "floor", "error"),
+    [
+        (None, 1, "no spatial building or floor"),
+        ("A", 2, "Cannot find floor 2"),
+        ("B", 1, "has no walls"),
+    ],
+)
+def test_movement_reports_missing_spatial_geometry(
+    rng_generator: np.random.Generator,
+    building: str | None,
+    floor: int,
+    error: str,
+) -> None:
+    """Movement fails explicitly if the agent has no usable floor geometry."""
+    space = two_room_engine(rng_generator, doorway=False).space
+    space.append(Building(name="B", floors=[Floor(floor_number=1, rooms=[])]))
+    engine = SpatialQuery(space)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1, y=1, floor=floor, building=building),
+        heading_rad=0,
+        rng_generator=rng_generator,
+    )
+
+    with pytest.raises(SimulationModeError, match=error):
+        engine.move_one_step(agent)
+
+
 @pytest.mark.parametrize(
     ("start", "end", "clearance"),
     [
@@ -561,6 +609,76 @@ def test_door_alternative_direct_route_does_not_require_mesh(
     plan = engine.head_to_door(agent, source.doors[0], (2.1, 1.0))
     assert plan is not None
     assert plan.approach[1] == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize("prepare_mesh", [False, True])
+def test_door_approach_reports_missing_or_disconnected_mesh(
+    rng_generator: np.random.Generator, *, prepare_mesh: bool
+) -> None:
+    """Distinguish unprepared routing from a genuinely unreachable door."""
+    space = two_room_engine(rng_generator, doorway=True).space
+    source = space[0].floors[0].rooms[0]
+    assert source.walls is not None
+    source.walls.append(Wall((1.5, 0), (1.5, 2), thickness=0.04))
+    engine = SpatialQuery(space, navigation_radii=[0.05] if prepare_mesh else [])
+    agent = Agent(
+        idx=1,
+        location=Location(x=1, y=1, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.05,
+    )
+    error = "No clearance-safe approach" if prepare_mesh else "No navigation mesh"
+    with pytest.raises(SimulationModeError, match=error):
+        engine.head_to_door(agent, source.doors[0], (2.1, 1))
+
+
+def test_blocked_door_without_endpoints_reports_error(
+    rng_generator: np.random.Generator,
+) -> None:
+    """A named-only door cannot be used to calculate a blocked crossing."""
+    engine = two_room_engine(rng_generator, doorway=False)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1, y=1, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.05,
+    )
+    door = Door(
+        door_id=3,
+        name="non-spatial",
+        connecting_rooms=(1, 2),
+        is_open=True,
+        access_control=(True, True),
+    )
+    with pytest.raises(SimulationModeError, match="has no spatial endpoints"):
+        engine.head_to_door(agent, door, (2.1, 1))
+
+
+def test_blocked_retained_door_crossing_fails_at_approach(
+    rng_generator: np.random.Generator,
+) -> None:
+    """Do not repeatedly steer to an approach whose crossing is unsafe."""
+    engine = two_room_engine(rng_generator, doorway=False)
+    agent = Agent(
+        idx=1,
+        location=Location(x=1.8, y=1, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=0.01,
+    )
+    door = Door(
+        door_id=3,
+        connecting_rooms=(1, 2),
+        start=(2, 0.5),
+        end=(2, 1.5),
+        is_open=True,
+        access_control=(True, True),
+    )
+    plan = DoorCrossingPlan(approach=(1.8, 1), exit=(2.2, 1))
+    with pytest.raises(SimulationModeError, match="No clearance-safe crossing"):
+        engine.head_to_door(agent, door, (2.2, 1), plan)
 
 
 def test_door_approach_checks_walls_from_other_rooms(
@@ -1319,6 +1437,32 @@ def test_room_without_walkable_area_is_reported_when_needed(
     )
     with pytest.raises(SimulationModeError, match="no walkable area"):
         engine.head_to_point(agent, (0.1, 0.7))
+
+
+def test_empty_navigation_mesh_reports_unavailable_routes(l_shaped_room: Room) -> None:
+    """An empty walkable region cannot provide a route or a waypoint."""
+    mesh = NavigationMesh.from_room(l_shaped_room, 10.0)
+    start, target = (0.75, 3.25), (3.25, 0.75)
+    assert mesh.find_route(l_shaped_room, start, target, 10.0) is None
+    with pytest.raises(SimulationModeError, match="no walkable area"):
+        mesh.next_waypoint(l_shaped_room, start, target, 10.0)
+
+
+def test_waypoint_movement_rejects_agent_outside_room(
+    rng_generator: np.random.Generator,
+) -> None:
+    """A stale waypoint cannot move an agent that is outside its room."""
+    engine = two_room_engine(rng_generator, doorway=False)
+    agent = Agent(
+        idx=1,
+        location=Location(x=-1, y=1, floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+    )
+    agent.navigation_waypoint = (1, 1)
+
+    with pytest.raises(SimulationModeError, match="outside its navigation room"):
+        engine.move_one_step(agent)
 
 
 def test_rejected_nonconvex_room_steps_leave_agent_in_place(

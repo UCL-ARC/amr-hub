@@ -14,7 +14,7 @@ from amr_hub_abm.spatial.building import Building
 from amr_hub_abm.spatial.door import Door
 from amr_hub_abm.spatial.furniture import Content
 from amr_hub_abm.spatial.location import Location
-from amr_hub_abm.spatial.navigation import NavigationMesh
+from amr_hub_abm.spatial.navigation import NavigationMesh, segment_is_clear
 from amr_hub_abm.spatial.room import Room
 from amr_hub_abm.spatial.wall import Wall
 
@@ -226,6 +226,24 @@ def test_area_only_room_has_no_triangulation() -> None:
     )
 
     assert not room.triangles
+
+
+def test_area_only_room_rejects_spatial_navigation() -> None:
+    """Topological rooms cannot supply the physical walls needed for navigation."""
+    room = Room(
+        room_id=1,
+        name="Area-only room",
+        building="Test Building",
+        floor=1,
+        area=10.0,
+        contents=[],
+        doors=[],
+        rng_generator=np.random.default_rng(42),
+    )
+    with pytest.raises(SimulationModeError, match="has no walls defined"):
+        segment_is_clear(room, (1, 1), (2, 2), 0.1)
+    with pytest.raises(SimulationModeError, match="has no walls defined"):
+        NavigationMesh.from_room(room, 0.1)
 
 
 def test_invalid_room_no_walls_or_area(
@@ -669,6 +687,27 @@ def test_random_point_reports_impossible_clearance(room_4x4: Room) -> None:
     """Do not return an unsafe position if the requested clearance cannot fit."""
     with pytest.raises(SimulationModeError, match="Required wall clearance: 3"):
         room_4x4.get_random_point(max_attempts=10, clearance=3)
+
+
+@pytest.mark.parametrize("clearance", [-0.1, float("nan"), float("inf")])
+def test_random_point_rejects_invalid_clearance(
+    room_4x4: Room, clearance: float
+) -> None:
+    """Invalid clearances cannot produce a safely placed agent."""
+    with pytest.raises(SimulationModeError, match="finite and non-negative"):
+        room_4x4.get_random_point(clearance=clearance)
+
+
+def test_zero_clearance_random_point_still_rejects_wall_intersection(
+    room_4x4: Room,
+) -> None:
+    """A zero-radius agent may approach a wall but may not spawn inside it."""
+    room_4x4.rng_generator = np.random.default_rng(34)
+    point = room_4x4.get_random_point(max_attempts=2, clearance=0)
+
+    assert point == pytest.approx((0.9709695504, 2.6042451914))
+    assert room_4x4.walls is not None
+    assert all(not shapely.Point(point).intersects(w.polygon) for w in room_4x4.walls)
 
 
 def test_room_get_random_point_topology_error(
