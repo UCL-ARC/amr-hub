@@ -1,6 +1,7 @@
 """Test suite for space functions."""
 
 import math
+from itertools import combinations, pairwise
 
 import numpy as np
 import pytest
@@ -770,6 +771,128 @@ def test_navigation_mesh_identical_unsafe_endpoints_raise(l_shaped_room: Room) -
         mesh.next_waypoint(l_shaped_room, point, point, clearance)
 
 
+def partitioned_room(
+    rng_generator: np.random.Generator, upper_start: tuple[float, float]
+) -> Room:
+    """Create a room with offset wall ends forming a narrow passage."""
+    room = Room(
+        room_id=1,
+        name="Offset partitions",
+        building="A",
+        floor=1,
+        contents=[],
+        doors=[],
+        walls=[
+            Wall((0, 0), (4, 0)),
+            Wall((4, 0), (4, 4)),
+            Wall((4, 4), (0, 4)),
+            Wall((0, 4), (0, 0)),
+        ],
+        rng_generator=rng_generator,
+    )
+    assert room.walls is not None
+    room.walls.extend(
+        [Wall((0, 1.8), (2, 1.8)), Wall(upper_start, (4, upper_start[1]))]
+    )
+    return room
+
+
+@pytest.mark.parametrize("stochasticity", [0.0, 0.05])
+def test_agent_navigates_clear_narrow_passage(
+    rng_generator: np.random.Generator,
+    monkeypatch: pytest.MonkeyPatch,
+    stochasticity: float,
+) -> None:
+    """Pass between offset partition corners without violating clearance."""
+    room = partitioned_room(rng_generator, (2.4, 2.2))
+    start = (1.0, 1.0)
+    target = (3.0, 3.0)
+    clearance = 0.11
+    proof = (start, (2.3, 1.6), (2.2, 2.0), (2.1, 2.4), target)
+    assert all(
+        segment_is_clear(room, before, after, clearance)
+        for before, after in pairwise(proof)
+    )
+    assert not segment_is_clear(room, start, target, clearance)
+    agent = Agent(
+        idx=1,
+        location=Location(x=start[0], y=start[1], floor=1, building="A"),
+        heading_rad=0,
+        rng_generator=rng_generator,
+        interaction_radius=clearance,
+        movement_speed=0.05,
+        stochasticity=stochasticity,
+    )
+    task = Task(
+        time_needed=1,
+        time_due=100,
+        location=Location(x=target[0], y=target[1], floor=1, building="A"),
+        fixed_speed=True,
+    )
+    engine = SpatialQuery(
+        [Building(name="A", floors=[Floor(floor_number=1, rooms=[room])])],
+        navigation_radii=[clearance],
+    )
+
+    def fail_if_triangulated(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Narrow-passage navigation must use the precomputed mesh.")
+
+    monkeypatch.setattr(shapely, "constrained_delaunay_triangles", fail_if_triangulated)
+    for current_time in range(300):
+        before = (agent.location.x, agent.location.y)
+        task.update_progress(current_time, agent, engine)
+        after = (agent.location.x, agent.location.y)
+        assert segment_is_clear(room, before, after, clearance)
+        if task.progress == TaskProgress.COMPLETED:
+            break
+    assert task.progress == TaskProgress.COMPLETED
+    assert task.location is not None
+    assert engine.is_target_reached(agent.location, task.location, clearance)
+
+
+def test_narrow_passage_below_clearance_is_rejected(
+    rng_generator: np.random.Generator,
+) -> None:
+    """A closed clearance gap must not become a route."""
+    room = partitioned_room(rng_generator, (2.32, 2.12))
+    mesh = NavigationMesh.from_room(room, 0.11)
+    with pytest.raises(SimulationModeError, match="No clearance-safe route"):
+        mesh.next_waypoint(room, (1.0, 1.0), (3.0, 3.0), 0.11)
+
+
+@pytest.mark.parametrize("clearance", [0.0, 0.11, 0.3])
+def test_navigation_mesh_triangles_respect_wall_clearance(
+    rng_generator: np.random.Generator, clearance: float
+) -> None:
+    """Rounded polygonal buffers must not admit points too close to walls."""
+    room = partitioned_room(rng_generator, (2.4, 2.2))
+    assert room.walls is not None
+    room.walls.append(Wall((0.8, 2.7), (1.7, 3.4), thickness=0.15))
+    mesh = NavigationMesh.from_room(room, clearance)
+    assert mesh.triangles
+    for triangle in mesh.triangles:
+        for wall in room.walls:
+            assert not triangle.intersects(wall.polygon)
+            assert triangle.distance(wall.polygon) >= clearance - 1e-9
+
+
+def test_navigation_mesh_retains_all_shared_edge_portals(
+    rng_generator: np.random.Generator,
+) -> None:
+    """Spatial indexing must not miss shared edges in the rounded mesh."""
+    room = partitioned_room(rng_generator, (2.4, 2.2))
+    mesh = NavigationMesh.from_room(room, 0.11)
+    expected: list[set[tuple[float, float]]] = [set() for _ in mesh.triangles]
+    for i, j in combinations(range(len(mesh.triangles)), 2):
+        edge = mesh.triangles[i].boundary.intersection(mesh.triangles[j].boundary)
+        if edge.geom_type == "LineString" and edge.length:
+            midpoint = edge.interpolate(0.5, normalized=True)
+            portal = (midpoint.x, midpoint.y)
+            expected[i].add(portal)
+            expected[j].add(portal)
+    assert [set(portals) for portals in mesh.portals] == expected
+
+
 @pytest.mark.parametrize("outside_start", [True, False])
 @pytest.mark.parametrize("stochasticity", [0.0, 0.05])
 def test_safe_position_outside_mesh_can_navigate(
@@ -782,7 +905,7 @@ def test_safe_position_outside_mesh_can_navigate(
 ) -> None:
     """Connect safe endpoints outside the conservative mesh without rebuilding it."""
     clearance = 0.11
-    outside = (1.32, 1.32)
+    outside = (1.32215, 1.32215)
     inside = (0.75, 3.25)
     mesh = NavigationMesh.from_room(l_shaped_room, clearance)
     assert segment_is_clear(l_shaped_room, outside, outside, clearance)

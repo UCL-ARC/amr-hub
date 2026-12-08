@@ -74,8 +74,12 @@ traversable when they provide enough clearance; landing on a door boundary is
 also supported. CPU spatial simulations validate initial agent positions against
 the same floor-wide clearance checks. Random initial positions are sampled with
 at least the agent's interaction radius; invalid fixed positions are rejected.
-The mesh uses a conservative mitred wall buffer, so some narrowly feasible
-paths may be excluded. A clearance-safe start or target outside the mesh is
+The mesh uses a conservative polygonal approximation of rounded wall buffers.
+Its radius is enlarged so the chords do not cut inside the required clearance.
+This recovers some passages blocked by mitred corners, but very narrow feasible
+paths may still be excluded. Rounded buffers introduce more triangles and can
+increase startup time and memory; a spatial index limits adjacency checks.
+A clearance-safe start or target outside the mesh is
 connected to existing portals only where the complete connecting segment is
 safe; no triangulation is needed during movement. For an unsafe target, the
 engine searches the prepared mesh for a reachable safe approach within the

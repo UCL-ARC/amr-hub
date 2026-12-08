@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 type Coordinates = tuple[float, float]
 
+_BUFFER_QUADRANT_SEGMENTS = 8
+
 
 def triangulate_region(region: BaseGeometry) -> tuple[Polygon, ...]:
     """Triangulate a polygonal region with a supported GEOS version."""
@@ -65,9 +67,13 @@ class NavigationMesh:
             msg = f"Room {room.name} has no walls defined."
             raise SimulationModeError(msg)
 
+        # Inflate the polygonal approximation so its chords stay outside clearance.
+        buffer_radius = (clearance + 1e-8) / math.cos(
+            math.pi / (4 * _BUFFER_QUADRANT_SEGMENTS)
+        )
         obstacles = shapely.union_all(
             [
-                wall.polygon.buffer(clearance + 1e-8, join_style="mitre")
+                wall.polygon.buffer(buffer_radius, quad_segs=_BUFFER_QUADRANT_SEGMENTS)
                 for wall in room.walls
             ]
         )
@@ -76,14 +82,18 @@ class NavigationMesh:
             return cls((), (), nx.Graph())
         triangles = triangulate_region(walkable)
         portals: list[list[Coordinates]] = [[] for _ in triangles]
-        for i, j in itertools.combinations(range(len(triangles)), 2):
-            edge = triangles[i].boundary.intersection(triangles[j].boundary)
-            if edge.geom_type != "LineString" or edge.length == 0:
-                continue
-            midpoint = edge.interpolate(0.5, normalized=True)
-            portal = (midpoint.x, midpoint.y)
-            portals[i].append(portal)
-            portals[j].append(portal)
+        tree = shapely.STRtree(triangles)
+        for i, triangle in enumerate(triangles):
+            for j in tree.query(triangle, predicate="intersects"):
+                if j <= i:
+                    continue
+                edge = triangle.boundary.intersection(triangles[j].boundary)
+                if edge.geom_type != "LineString" or edge.length == 0:
+                    continue
+                midpoint = edge.interpolate(0.5, normalized=True)
+                portal = (midpoint.x, midpoint.y)
+                portals[i].append(portal)
+                portals[j].append(portal)
 
         graph = nx.Graph()
         for triangle_portals in portals:
