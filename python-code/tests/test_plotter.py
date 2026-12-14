@@ -65,7 +65,7 @@ def test_plot_agent_with_in_progress_attend_patient_task(
     sample_agent: Agent, patient_agent: Agent
 ) -> None:
     """Test plotting an agent with an in-progress attend-patient label."""
-    sample_agent.infection_status = InfectionStatus.INFECTED
+    sample_agent.infection_status = InfectionStatus.INFECTIOUS
     sample_agent.tasks = [
         TaskAttendPatient(
             time_needed=15,
