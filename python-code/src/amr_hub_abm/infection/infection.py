@@ -27,7 +27,11 @@ class Infection:
         """
         Initialise Infection class.
 
-        host_number: Number of hosts for possible infections in the simulation.
+        Parameters
+        ----------
+        host_number : int
+            Number of hosts for possible infections in the simulation.
+
         """
         # available hosts in simulation
         self.hosts: list[Host] = (
@@ -46,19 +50,30 @@ class Infection:
         status: InfectionStatus = InfectionStatus.EXPOSED,
     ) -> int:
         """
-        Add new row to end of active_pathogens containing pathogen information.
+        Add a new row to the end of the active_infections dataframe.
 
-        The pathogen_properties list is currently assumed to contain
-        [name: PathogenName, strain: int, resistance: dict].
+        Each row represents an instance of an active infection in the simulation.
 
-        NOTE: Revisit pathogen_properties later + add functionality for
-        adding multiple rows more efficiently.
+        Parameters
+        ----------
+        pathogen : Pathogen
+            The pathogen infecting the host.
+        host_index : int
+            Index of the infected host in `self.hosts`.
+        load : float
+            Level of pathogen presence in the host.
+        status : InfectionStatus
+            Host's current infection status.
 
-        pathogen_properties: A list containing the pathogen name,
-                             strain, and drug resistance(s).
-        load: Levels of pathogen presence in Host.
-        host_index: Index of infected host in hosts list.
-        status: Host's current infection status.
+        Returns
+        -------
+        int
+            The DataFrame index assigned to the new infection row.
+
+        Notes
+        -----
+        Adding multiple rows in a single call TBA.
+
         """
         # dataframe index for active pathogen
         infection_index = len(self.active_infections)
@@ -75,11 +90,17 @@ class Infection:
 
     def remove_active_pathogen(self, infection_index: int) -> None:
         """
-        Remove specified row from active_pathogens dataframe.
+        Remove the specified row from the active_infections dataframe.
 
-        NOTE: Add functionality for removing multiple rows more efficiently.
+        Parameters
+        ----------
+        infection_index : int
+            Index of the infection row in active_infections.
 
-        pathogen_index: Index of pathogen in active_pathogens.
+        Notes
+        -----
+        Removing multiple rows in a single call TBA.
+
         """
         # get index of affected host
         host_index = self.active_infections.loc[infection_index]["host_index"]
@@ -90,9 +111,14 @@ class Infection:
 
     def update_infections(self) -> None:
         """
-        Update active_pathogens dataframe.
+        Update the active_infections dataframe for one simulation step.
 
-        NOTE: Needs tests and a lot more development.
+        Transitions infection status based on load thresholds.
+
+        Notes
+        -----
+        Mostly dummy behaviour; pending further updates.
+
         """
         # change pathogen loads (grow/reduce depending on time/medication administered)
         self.active_infections["load"] *= 1.2  # NOTE: dummy behaviour
@@ -133,18 +159,24 @@ class Host:
 
     def add_infection(self, infection_index: int) -> None:
         """
-        Add active infection to host's list of pathogens.
+        Add an active infection to the host.
 
-        pathogen_index: Index of pathogen in active_pathogens
-                        (from Infection class).
+        Parameters
+        ----------
+        infection_index : int
+            Index of the infection row in `Infection.active_infections`.
+
         """
         self.infections.append(infection_index)
 
     def remove_infection(self, infection_index: int) -> None:
         """
-        Remove infection from host's list of pathogens.
+        Remove an infection from the host.
 
-        pathogen_index: Index of pathogen in active_pathogens
-                        (from Infection class).
+        Parameters
+        ----------
+        infection_index : int
+            Index of the infection row in `Infection.active_infections`.
+
         """
         self.infections.remove(infection_index)
