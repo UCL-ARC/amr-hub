@@ -3,10 +3,21 @@
 import pandas as pd
 
 from amr_hub_abm.agent.enums import InfectionStatus
+from amr_hub_abm.infection.enums import PathogenName
 
 # dummy variables
 INFECTIOUS_THRESHOLD = 100
 RECOVERED_THRESHOLD = 50
+
+
+class Pathogen:
+    """Representation of a pathogen in the AMR Hub ABM simulation."""
+
+    def __init__(self, name: PathogenName, strain: int, resistance: dict) -> None:
+        """Initialise Pathogen instance."""
+        self.name = name
+        self.strain = strain
+        self.resistance = resistance
 
 
 class Infection:
