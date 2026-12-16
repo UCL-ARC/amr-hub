@@ -39,10 +39,10 @@ class Infection:
         )
         # active infections in simulation
         self.active_infections: pd.DataFrame = pd.DataFrame(
-            columns=["pathogen", "load", "host_index", "status"]
+            columns=["pathogen", "host_index", "load", "status"]
         )
 
-    def add_active_pathogen(
+    def add_active_infection(
         self,
         pathogen: Pathogen,
         host_index: int,
@@ -80,15 +80,15 @@ class Infection:
         # add to dataframe
         self.active_infections.loc[infection_index] = [
             pathogen,
-            load,
             host_index,
+            load,
             status,
         ]
         # add index to host list of pathogens
         self.hosts[host_index].add_infection(infection_index)
         return infection_index
 
-    def remove_active_pathogen(self, infection_index: int) -> None:
+    def remove_active_infection(self, infection_index: int) -> None:
         """
         Remove the specified row from the active_infections dataframe.
 
