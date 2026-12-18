@@ -2,7 +2,7 @@
 
 from amr_hub_abm.agent.enums import InfectionStatus
 from amr_hub_abm.infection.enums import PathogenName
-from amr_hub_abm.infection.infection import Host, Infection, Pathogen
+from amr_hub_abm.infection.infection import Host, Infection, Pathogen, PathogenStrain
 
 
 def test_host_initialization() -> None:
@@ -33,7 +33,9 @@ def test_infection_addition_and_removal() -> None:
     infection = Infection(host_number=1)
     host_index = 0
     host = infection.hosts[host_index]
-    pathogen = Pathogen(name=PathogenName.E_COLI, strain=0, resistance={})
+    pathogen = Pathogen(
+        name=PathogenName.E_COLI, strain=PathogenStrain(strain_id=0, resistance={})
+    )
     # add infection
     infection_index = infection.add_active_infection(
         pathogen=pathogen,

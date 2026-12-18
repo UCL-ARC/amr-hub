@@ -10,14 +10,33 @@ INFECTIOUS_THRESHOLD = 100
 RECOVERED_THRESHOLD = 50
 
 
+class PathogenStrain:
+    """Representation of pathogen strain information in the AMR Hub ABM simulation."""
+
+    def __init__(
+        self,
+        strain_id: int,
+        resistance: dict,
+        infectiousness_multiplier: float = 1,
+        virulence_multiplier: float = 1,
+    ) -> None:
+        """Initialise PathogenStrain instance."""
+        # some strains have names, but it's not necessary to include them here
+        self.strain_id = strain_id
+        self.resistance = resistance
+        # multiplier for pathogen likelihood to infect a host
+        self.infectiousness_multiplier = infectiousness_multiplier
+        # multiplier for pathogen disease progression/severity
+        self.virulence_multiplier = virulence_multiplier
+
+
 class Pathogen:
     """Representation of a pathogen in the AMR Hub ABM simulation."""
 
-    def __init__(self, name: PathogenName, strain: int, resistance: dict) -> None:
+    def __init__(self, name: PathogenName, strain: PathogenStrain) -> None:
         """Initialise Pathogen instance."""
         self.name = name
         self.strain = strain
-        self.resistance = resistance
 
 
 class Infection:
