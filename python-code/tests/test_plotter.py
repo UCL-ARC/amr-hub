@@ -65,7 +65,7 @@ def test_plot_agent_with_in_progress_attend_patient_task(
     sample_agent: Agent, patient_agent: Agent
 ) -> None:
     """Test plotting an agent with an in-progress attend-patient label."""
-    sample_agent.infection_status = InfectionStatus.INFECTED
+    sample_agent.infection_status = InfectionStatus.INFECTIOUS
     sample_agent.tasks = [
         TaskAttendPatient(
             time_needed=15,
@@ -99,7 +99,7 @@ def test_plot_agent_with_in_progress_attend_patient_task(
     ax.text.assert_called_once_with(
         sample_agent.location.x + 0.1,
         sample_agent.location.y + 0.05,
-        "Healthcare Worker 10\n(infected)\n[doing: attend_patient → patient 99]",
+        "Healthcare Worker 10\n(infectious)\n[doing: attend_patient → patient 99]",
         fontsize=7,
         ha="left",
         va="bottom",

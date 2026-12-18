@@ -59,7 +59,7 @@ def simulate(  # noqa: PLR0913
 
     # Manual setting infections should be replaced @yidilozdemir@arindamsaha1507
     if seed_infections:
-        simulation.agents[0].infection_status = InfectionStatus.INFECTED
+        simulation.agents[0].infection_status = InfectionStatus.INFECTIOUS
         simulation.agents[1].infection_status = InfectionStatus.EXPOSED
 
     if plot:

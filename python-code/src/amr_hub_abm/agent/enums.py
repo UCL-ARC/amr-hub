@@ -16,7 +16,7 @@ class InfectionStatus(IntEnum):
 
     SUSCEPTIBLE = 0
     EXPOSED = 1
-    INFECTED = 2
+    INFECTIOUS = 2
     RECOVERED = 3
 
 
@@ -29,6 +29,6 @@ ROLE_COLOUR_MAP = {
 INFECTION_RING_COLOUR = {
     InfectionStatus.SUSCEPTIBLE: None,  # no ring
     InfectionStatus.EXPOSED: "gold",
-    InfectionStatus.INFECTED: "darkred",
+    InfectionStatus.INFECTIOUS: "darkred",
     InfectionStatus.RECOVERED: "blue",
 }

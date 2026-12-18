@@ -33,7 +33,7 @@ class HospitalABM(mesa.Model):
         self.simulation = create_simulation(sim_config)
 
         # seed infections for visualization demo
-        self.simulation.agents[0].infection_status = InfectionStatus.INFECTED
+        self.simulation.agents[0].infection_status = InfectionStatus.INFECTIOUS
         self.simulation.agents[1].infection_status = InfectionStatus.EXPOSED
 
     def create_new_simulation(self) -> None:
