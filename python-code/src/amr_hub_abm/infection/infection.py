@@ -60,6 +60,11 @@ class Infection:
         self.active_infections: pd.DataFrame = pd.DataFrame(
             columns=["pathogen", "host_index", "load", "status"]
         )
+        # inactive infections that have run their course in the simulation
+        # (accounts for both recovery and 'near misses')
+        self.archived_infections: pd.DataFrame = pd.DataFrame(
+            columns=["pathogen", "host_index", "load", "status"]
+        )
 
     def add_active_infection(
         self,
@@ -107,14 +112,20 @@ class Infection:
         self.hosts[host_index].add_infection(infection_index)
         return infection_index
 
-    def remove_active_infection(self, infection_index: int) -> None:
+    def remove_active_infection(
+        self, infection_index: int, *, archive: bool = True
+    ) -> None:
         """
         Remove the specified row from the active_infections dataframe.
+
+        If archive is true, add the removed infection row to archived_infections.
 
         Parameters
         ----------
         infection_index : int
             Index of the infection row in active_infections.
+        archive: bool
+            Flag for storing the removed infection in archived_infections.
 
         Notes
         -----
@@ -125,7 +136,13 @@ class Infection:
         host_index = self.active_infections.loc[infection_index]["host_index"]
         # remove index from host list of pathogens
         self.hosts[host_index].remove_infection(infection_index)
-        # remove from dataframe
+        # store record of infection in archive dataframe
+        if archive:
+            # add to archive
+            self.archived_infections.loc[len(self.archived_infections)] = (
+                self.active_infections.loc[infection_index]
+            )
+        # remove from active dataframe
         self.active_infections = self.active_infections.drop(index=infection_index)
 
     def update_infections(self) -> None:
